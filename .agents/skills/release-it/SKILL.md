@@ -102,18 +102,16 @@ resolve_remote_tag_sha() {
 }
 ```
 
-Discover the latest non-draft, non-prerelease GitHub Release:
+Discover the latest non-draft, non-prerelease GitHub Release. Use the release subcommand rather than `gh api --paginate --slurp --jq`; current `gh` versions reject combining `--slurp` with `--jq`:
 
 ```bash
-last_tag="$(gh api --paginate --slurp \
-  'repos/{owner}/{repo}/releases?per_page=100' \
-  --jq 'flatten |
-    map(select(
-      (.draft | not) and
-      (.prerelease | not) and
-      (.published_at != null) and
-      (.tag_name | test("^v?[0-9]+\\.[0-9]+\\.[0-9]+$")))) |
-    sort_by(.published_at) | last? // empty | .tag_name? // empty')"
+last_tag="$(gh release list \
+  --limit 100 \
+  --exclude-drafts \
+  --exclude-pre-releases \
+  --json tagName,publishedAt,isPrerelease \
+  --jq 'map(select(.isPrerelease == false and (.tagName | test("^v?[0-9]+\\.[0-9]+\\.[0-9]+$")))) |
+    sort_by(.publishedAt) | last? // empty | .tagName? // empty')"
 ```
 
 If `last_tag` is empty, set `last_version=0.0.0` and `has_baseline=false`. This is the explicit first-release state; it does not represent a real tag. Unpublished `v*` tags are not a historical release baseline and are handled later as interrupted release attempts.
