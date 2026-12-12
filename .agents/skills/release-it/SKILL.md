@@ -87,6 +87,8 @@ If local and remote have diverged, stop and report it. Do not rebase or merge au
 
 ### 2. Find the last published stable release
 
+Keep the baseline variables, resolver function, and checks in one persistent shell context. If the work is delegated, include the complete block in that invocation rather than relying on variables set in an earlier terminal. Never hand-construct a tag ref from partial output or proceed when a required variable is empty.
+
 Define a reusable resolver that supports both annotated and lightweight tags:
 
 ```bash
@@ -118,17 +120,32 @@ last_tag="$(gh release list \
 
 If `last_tag` is empty, set `last_version=0.0.0` and `has_baseline=false`. This is the explicit first-release state; it does not represent a real tag. Unpublished `v*` tags are not a historical release baseline and are handled later as interrupted release attempts.
 
-Otherwise set `has_baseline=true` and assign `last_version` by removing the optional `v` prefix:
+Otherwise normalize and validate the baseline in one block. The optional `v` belongs to the Git tag, not to the strict `X.Y.Z` version value, so never apply the bare-version regex to `last_tag` itself:
 
 ```bash
-last_version="${last_tag#v}"
+if [[ -z "$last_tag" ]]; then
+  last_version="0.0.0"
+  has_baseline=false
+else
+  if [[ ! "$last_tag" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "Invalid stable baseline tag: $last_tag" >&2
+    exit 1
+  fi
+  last_version="${last_tag#v}"
+  if [[ ! "$last_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "Invalid normalized baseline version: $last_version" >&2
+    exit 1
+  fi
+  has_baseline=true
+fi
 ```
 
-Require a strict stable SemVer value matching `X.Y.Z`. Do not treat prerelease, unpublished, or non-semantic tags as the release baseline.
+A result such as `last_tag=v0.4.0` is valid because `last_version=0.4.0` passes the strict stable SemVer check. Keep the raw tag for all Git operations and the normalized version for all numeric SemVer operations. Do not treat prerelease, unpublished, or non-semantic tags as the release baseline.
 
-For a real baseline tag, fetch that exact tag and verify the local and remote refs resolve to the same commit:
+For a real baseline tag, fetch that exact tag and verify the local and remote refs resolve to the same commit. Construct the refspec only from the already validated `last_tag`; if the tag is not present, stop rather than repairing or guessing the ref:
 
 ```bash
+[[ -n "$last_tag" ]] || { echo "Missing baseline tag" >&2; exit 1; }
 git fetch origin "refs/tags/${last_tag}:refs/tags/${last_tag}"
 local_baseline_sha="$(git rev-parse "${last_tag}^{commit}")"
 remote_baseline_sha="$(resolve_remote_tag_sha "$last_tag")"
