@@ -1,0 +1,109 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Copilot Proxy: Debug (HTTP)",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "build: Debug",
+      "program": "${workspaceFolder}/CopilotProxy/bin/Debug/net11.0/CopilotProxy.dll",
+      "args": [
+        "--host",
+        "localhost",
+        "--port",
+        "5155"
+      ],
+      "cwd": "${workspaceFolder}/CopilotProxy",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "env": {
+        "ASPNETCORE_ENVIRONMENT": "Development"
+      },
+      "serverReadyAction": {
+        "action": "openExternally",
+        "pattern": "Now listening on: (https?://\\S+)",
+        "uriFormat": "%s"
+      }
+    },
+    {
+      "name": "Copilot Proxy: Debug (HTTPS)",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "build: Debug",
+      "program": "${workspaceFolder}/CopilotProxy/bin/Debug/net11.0/CopilotProxy.dll",
+      "args": [
+        "--host",
+        "localhost",
+        "--port",
+        "7260",
+        "--https"
+      ],
+      "cwd": "${workspaceFolder}/CopilotProxy",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "env": {
+        "ASPNETCORE_ENVIRONMENT": "Development"
+      },
+      "serverReadyAction": {
+        "action": "openExternally",
+        "pattern": "Now listening on: (https?://\\S+)",
+        "uriFormat": "%s"
+      }
+    },
+    {
+      "name": "Copilot Proxy: Release (HTTP)",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "build: Release",
+      "program": "${workspaceFolder}/CopilotProxy/bin/Release/net11.0/CopilotProxy.dll",
+      "args": [
+        "--host",
+        "localhost",
+        "--port",
+        "5155"
+      ],
+      "cwd": "${workspaceFolder}/CopilotProxy",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "env": {
+        "ASPNETCORE_ENVIRONMENT": "Production"
+      },
+      "serverReadyAction": {
+        "action": "openExternally",
+        "pattern": "Now listening on: (https?://\\S+)",
+        "uriFormat": "%s"
+      }
+    },
+    {
+      "name": "Copilot Proxy: Release (HTTPS)",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "build: Release",
+      "program": "${workspaceFolder}/CopilotProxy/bin/Release/net11.0/CopilotProxy.dll",
+      "args": [
+        "--host",
+        "localhost",
+        "--port",
+        "7260",
+        "--https"
+      ],
+      "cwd": "${workspaceFolder}/CopilotProxy",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "env": {
+        "ASPNETCORE_ENVIRONMENT": "Production"
+      },
+      "serverReadyAction": {
+        "action": "openExternally",
+        "pattern": "Now listening on: (https?://\\S+)",
+        "uriFormat": "%s"
+      }
+    },
+    {
+      "name": "Copilot Proxy: Attach to Process",
+      "type": "coreclr",
+      "request": "attach",
+      "processId": "${command:pickProcess}"
+    }
+  ]
+}

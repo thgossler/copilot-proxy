@@ -32,7 +32,9 @@ TestResults/
 
 # IDE / editor
 .vs/
-.vscode/
+.vscode/*
+!.vscode/tasks.json
+!.vscode/launch.json
 .idea/
 *.suo
 *.user

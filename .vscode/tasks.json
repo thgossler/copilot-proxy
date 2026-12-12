@@ -1,0 +1,152 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "build: Debug",
+      "type": "process",
+      "command": "dotnet",
+      "args": [
+        "build",
+        "${workspaceFolder}/CopilotProxy/CopilotProxy.csproj",
+        "--configuration",
+        "Debug",
+        "--nologo"
+      ],
+      "problemMatcher": "$msCompile",
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      }
+    },
+    {
+      "label": "build: Release",
+      "type": "process",
+      "command": "dotnet",
+      "args": [
+        "build",
+        "${workspaceFolder}/CopilotProxy/CopilotProxy.csproj",
+        "--configuration",
+        "Release",
+        "--nologo"
+      ],
+      "problemMatcher": "$msCompile",
+      "group": "build"
+    },
+    {
+      "label": "run: Debug (HTTP)",
+      "type": "process",
+      "command": "dotnet",
+      "args": [
+        "run",
+        "--project",
+        "${workspaceFolder}/CopilotProxy/CopilotProxy.csproj",
+        "--configuration",
+        "Debug",
+        "--no-build",
+        "--",
+        "--host",
+        "localhost",
+        "--port",
+        "5155"
+      ],
+      "dependsOn": "build: Debug",
+      "options": {
+        "env": {
+          "ASPNETCORE_ENVIRONMENT": "Development"
+        }
+      },
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "run: Debug (HTTPS)",
+      "type": "process",
+      "command": "dotnet",
+      "args": [
+        "run",
+        "--project",
+        "${workspaceFolder}/CopilotProxy/CopilotProxy.csproj",
+        "--configuration",
+        "Debug",
+        "--no-build",
+        "--",
+        "--host",
+        "localhost",
+        "--port",
+        "7260",
+        "--https"
+      ],
+      "dependsOn": "build: Debug",
+      "options": {
+        "env": {
+          "ASPNETCORE_ENVIRONMENT": "Development"
+        }
+      },
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "run: Release (HTTP)",
+      "type": "process",
+      "command": "dotnet",
+      "args": [
+        "run",
+        "--project",
+        "${workspaceFolder}/CopilotProxy/CopilotProxy.csproj",
+        "--configuration",
+        "Release",
+        "--no-build",
+        "--",
+        "--host",
+        "localhost",
+        "--port",
+        "5155"
+      ],
+      "dependsOn": "build: Release",
+      "options": {
+        "env": {
+          "ASPNETCORE_ENVIRONMENT": "Production"
+        }
+      },
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "run: Release (HTTPS)",
+      "type": "process",
+      "command": "dotnet",
+      "args": [
+        "run",
+        "--project",
+        "${workspaceFolder}/CopilotProxy/CopilotProxy.csproj",
+        "--configuration",
+        "Release",
+        "--no-build",
+        "--",
+        "--host",
+        "localhost",
+        "--port",
+        "7260",
+        "--https"
+      ],
+      "dependsOn": "build: Release",
+      "options": {
+        "env": {
+          "ASPNETCORE_ENVIRONMENT": "Production"
+        }
+      },
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "test: All",
+      "type": "process",
+      "command": "dotnet",
+      "args": [
+        "test",
+        "${workspaceFolder}/copilot-proxy.sln",
+        "--configuration",
+        "Release",
+        "--nologo"
+      ],
+      "problemMatcher": "$msCompile",
+      "group": "test"
+    }
+  ]
+}
