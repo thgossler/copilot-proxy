@@ -20,7 +20,7 @@ internal sealed class ProxyCommandLineOptions
     public Option<int> Port { get; } = new("port", ["--port"])
     {
         Description = "Port to listen on.",
-        DefaultValueFactory = _ => 11434
+        DefaultValueFactory = _ => 31415
     };
 
     public Option<string?> Model { get; } = new("model", ["--model"])

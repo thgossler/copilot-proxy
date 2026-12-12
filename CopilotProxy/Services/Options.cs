@@ -8,7 +8,7 @@ namespace CopilotProxy.Services;
 public sealed class ProxyOptions
 {
     public string Host { get; set; } = "127.0.0.1";
-    public int Port { get; set; } = 11434;
+    public int Port { get; set; } = 31415;
     public string? DefaultModel { get; set; }
     public string? AccessKey { get; set; }
     public string LogLevel { get; set; } = "Information";

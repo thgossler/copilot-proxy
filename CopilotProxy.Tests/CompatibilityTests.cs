@@ -673,7 +673,7 @@ public class CompatibilityTests
             var expected = new ProxyOptions
             {
                 Host = "127.0.0.1",
-                Port = 11434,
+                Port = 31415,
                 AccessKey = "test-access-key",
                 Service = new ProxyServiceOptions { Managed = true },
                 Copilot = new CopilotOptions { GithubHost = "tenant.ghe.com" },
@@ -833,16 +833,16 @@ public class CompatibilityTests
     }
 
     [Theory]
-    [InlineData("127.0.0.1", false, "http://127.0.0.1:11434")]
-    [InlineData("localhost", true, "https://localhost:11434")]
-    [InlineData("::1", true, "https://[::1]:11434")]
-    [InlineData("[::1]", true, "https://[::1]:11434")]
+    [InlineData("127.0.0.1", false, "http://127.0.0.1:31415")]
+    [InlineData("localhost", true, "https://localhost:31415")]
+    [InlineData("::1", true, "https://[::1]:31415")]
+    [InlineData("[::1]", true, "https://[::1]:31415")]
     public void ProxyHost_BuildsTlsListenerUrl(string host, bool enabled, string expected)
     {
         var url = ProxyHost.BuildListenerUrl(new ProxyOptions
         {
             Host = host,
-            Port = 11434,
+            Port = 31415,
             Tls = new TlsOptions { Enabled = enabled }
         });
 

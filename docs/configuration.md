@@ -5,8 +5,12 @@
 | Option        |       Default | Description                                  |
 | ------------- | ------------: | -------------------------------------------- |
 | `--host`       |   `127.0.0.1` | Interface to bind. Keep loopback for local-only use. |
-| `--port`       |       `11434` | HTTP port.                                   |
+| `--port`       |       `31415` | HTTP or HTTPS port.                          |
 | `--model`      |          none | Default model when a client omits one.       |
+
+Port `31415` is easy to remember from the opening digits of pi and avoids the
+widely used Ollama port `11434`. It is not collision-proof: another local
+process may still use it, in which case pass `--port <port>` explicitly.
 | `--access-key` |          none | Optional shared key required for `/v1` requests. |
 | `--https`, `--tls` |     `false` | Replace the HTTP listener with HTTPS.       |
 | `--tls-trust` |         `false` | Create/trust the standard .NET dev certificate. |
@@ -24,7 +28,7 @@ not require the key.
 Use the built self-contained executable for a per-user installation:
 
 ```text
-./CopilotProxy --host 127.0.0.1 --port 11434 service install
+./CopilotProxy --host 127.0.0.1 --port 31415 service install
 CopilotProxy service status
 CopilotProxy service restart
 CopilotProxy service uninstall
@@ -69,7 +73,7 @@ macOS/Linux:
 
 ```bash
 export COPILOT_PROXY_ACCESS_KEY="$(openssl rand -hex 32)"
-dotnet run --project CopilotProxy -- --host 0.0.0.0 --port 11434 --https \
+dotnet run --project CopilotProxy -- --host 0.0.0.0 --port 31415 --https \
   --tls-certificate-path ./server.pfx
 ```
 
@@ -77,7 +81,7 @@ Windows PowerShell:
 
 ```powershell
 $env:COPILOT_PROXY_ACCESS_KEY = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
-dotnet run --project CopilotProxy -- --host 0.0.0.0 --port 11434 --https `
+dotnet run --project CopilotProxy -- --host 0.0.0.0 --port 31415 --https `
   --tls-certificate-path .\server.pfx
 ```
 

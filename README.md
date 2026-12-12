@@ -154,7 +154,22 @@ any problems, then please write an issue in this repository.
 Start the server:
 
 ```bash
-dotnet run --project CopilotProxy -- --host 127.0.0.1 --port 11434
+dotnet run --project CopilotProxy -- --host 127.0.0.1 --port 31415
+```
+
+The repository root also provides convenience launchers. They build Release and
+start HTTP by default; add `--debug` for a Debug build or `--https` for HTTPS:
+
+```bash
+./run.sh [--debug] [--https]          # macOS or Linux
+run.cmd [--debug] [--https]           # Windows
+```
+
+The background installers use the same options:
+
+```bash
+./install.sh [--debug] [--https]      # macOS or Linux
+install.cmd [--debug] [--https]       # Windows
 ```
 
 List the models available through the logged-in Copilot subscription:
@@ -170,7 +185,7 @@ the built self-contained executable so the service continues to work if the
 source checkout moves or is deleted:
 
 ```text
-./CopilotProxy --host 127.0.0.1 --port 11434 service install
+./CopilotProxy --host 127.0.0.1 --port 31415 service install
 ```
 
 Supported supervisors are selected automatically:
@@ -215,7 +230,7 @@ list:
 
 ```bash
 export COPILOT_PROXY_ACCESS_KEY="$(openssl rand -hex 32)"
-dotnet run --project CopilotProxy -- --host 0.0.0.0 --port 11434 --https \
+dotnet run --project CopilotProxy -- --host 0.0.0.0 --port 31415 --https \
   --tls-certificate-path ./server.pfx
 ```
 
@@ -223,7 +238,7 @@ Windows PowerShell:
 
 ```powershell
 $env:COPILOT_PROXY_ACCESS_KEY = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
-dotnet run --project CopilotProxy -- --host 0.0.0.0 --port 11434 --https `
+dotnet run --project CopilotProxy -- --host 0.0.0.0 --port 31415 --https `
   --tls-certificate-path .\server.pfx
 ```
 
@@ -277,7 +292,7 @@ clients that need access.
 Use these values in client applications:
 
 ```text
-Base URL: http://127.0.0.1:11434/v1 (or https://... when TLS is enabled)
+Base URL: http://127.0.0.1:31415/v1 (or https://... when TLS is enabled)
 API key:  local (or the configured COPILOT_PROXY_ACCESS_KEY)
 Model:    an ID returned by list-models
 ```
@@ -290,14 +305,14 @@ Rotate the key by changing `COPILOT_PROXY_ACCESS_KEY` and restarting the proxy.
 Environment variables (macOS/Linux shells):
 
 ```bash
-export OPENAI_BASE_URL=http://127.0.0.1:11434/v1
+export OPENAI_BASE_URL=http://127.0.0.1:31415/v1
 export OPENAI_API_KEY=local
 ```
 
 Environment variables (Windows PowerShell):
 
 ```powershell
-$env:OPENAI_BASE_URL = "http://127.0.0.1:11434/v1"
+$env:OPENAI_BASE_URL = "http://127.0.0.1:31415/v1"
 $env:OPENAI_API_KEY = "local"
 ```
 
@@ -309,14 +324,14 @@ agents that use the Responses API.
 macOS/Linux:
 
 ```bash
-export ANTHROPIC_BASE_URL=http://127.0.0.1:11434
+export ANTHROPIC_BASE_URL=http://127.0.0.1:31415
 export ANTHROPIC_API_KEY=local
 ```
 
 Windows PowerShell:
 
 ```powershell
-$env:ANTHROPIC_BASE_URL = "http://127.0.0.1:11434"
+$env:ANTHROPIC_BASE_URL = "http://127.0.0.1:31415"
 $env:ANTHROPIC_API_KEY = "local"
 ```
 
@@ -328,7 +343,7 @@ local server.
 ### OpenAI chat completion
 
 ```bash
-curl http://127.0.0.1:11434/v1/chat/completions \
+curl http://127.0.0.1:31415/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
     "model": "<model-id>",
@@ -354,13 +369,13 @@ $body = @{
   max_completion_tokens = 100
 } | ConvertTo-Json -Depth 6
 
-Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:11434/v1/chat/completions" -ContentType "application/json" -Body $body
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:31415/v1/chat/completions" -ContentType "application/json" -Body $body
 ```
 
 ### Anthropic Messages
 
 ```bash
-curl http://127.0.0.1:11434/v1/messages \
+curl http://127.0.0.1:31415/v1/messages \
   -H "Content-Type: application/json" \
   -H "x-api-key: local" \
   -H "anthropic-version: 2023-06-01" \

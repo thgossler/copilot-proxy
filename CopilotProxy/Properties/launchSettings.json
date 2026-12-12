@@ -5,8 +5,8 @@
       "commandName": "Project",
       "dotnetRunMessages": true,
       "launchBrowser": true,
-      "commandLineArgs": "--host localhost --port 5155",
-      "applicationUrl": "http://localhost:5155",
+      "commandLineArgs": "--host localhost --port 31415",
+      "applicationUrl": "http://localhost:31415",
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development"
       }
@@ -15,8 +15,8 @@
       "commandName": "Project",
       "dotnetRunMessages": true,
       "launchBrowser": true,
-      "commandLineArgs": "--host localhost --port 7260 --https",
-      "applicationUrl": "https://localhost:7260",
+      "commandLineArgs": "--host localhost --port 31415 --https",
+      "applicationUrl": "https://localhost:31415",
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development"
       }
@@ -25,8 +25,8 @@
       "commandName": "Project",
       "dotnetRunMessages": true,
       "launchBrowser": true,
-      "commandLineArgs": "--host localhost --port 7261 --https --tls-trust",
-      "applicationUrl": "https://localhost:7261",
+      "commandLineArgs": "--host localhost --port 31415 --https --tls-trust",
+      "applicationUrl": "https://localhost:31415",
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development"
       }

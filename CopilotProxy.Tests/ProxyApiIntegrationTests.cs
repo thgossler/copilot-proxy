@@ -1418,7 +1418,7 @@ public class ProxyApiIntegrationTests
             IAzureFoundryProxy? azureProxy = null,
             ProxyOptions? options = null)
         {
-            options ??= new ProxyOptions { Host = "127.0.0.1", Port = 11434 };
+            options ??= new ProxyOptions { Host = "127.0.0.1", Port = 31415 };
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
             builder.WebHost.UseTestServer();
             builder.Services.Configure<JsonOptions>(_ => { });

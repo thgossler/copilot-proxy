@@ -40,7 +40,7 @@ The tests cover:
 The command is the same in Bash, zsh, PowerShell, and Command Prompt:
 
 ```text
-dotnet run --project CopilotProxy -- --host 127.0.0.1 --port 11434
+dotnet run --project CopilotProxy -- --host 127.0.0.1 --port 31415
 ```
 
 ## Publish
