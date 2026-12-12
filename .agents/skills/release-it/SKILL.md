@@ -215,7 +215,7 @@ dotnet test copilot-proxy.sln --no-build --configuration Release
 
 If a check fails, inspect and fix the root cause. Commit only files required for the fix, then repeat local validation until it succeeds. Use a focused commit message that describes the fix.
 
-### 6. Push master and monitor CI
+### 6. Push master and monitor every validation workflow
 
 Push only `master`:
 
@@ -223,20 +223,20 @@ Push only `master`:
 git push origin master
 ```
 
-Immediately resolve the remote commit:
+Resolve the exact remote commit and require it to equal local `master`:
 
 ```bash
 release_sha="$(git rev-parse origin/master)"
 local_sha="$(git rev-parse master)"
 ```
 
-Require the values to be identical. Never tag an unpushed local commit.
+Never tag an unpushed commit. Inspect `.github/workflows` and identify every enabled workflow, other than `release.yml`, that is triggered by a push to `master`. Require a run for each expected workflow; a missing run is a release-blocking trigger failure, not evidence that the workflow is irrelevant.
 
-Find the CI run for that exact commit and `ci.yml`:
+For every expected validation workflow, locate its newest run for the exact commit, wait for that workflow to appear for at most five minutes, and require a numeric run ID:
 
 ```bash
 ci_run_id="$(gh run list \
-  --workflow ci.yml \
+  --workflow <workflow-file> \
   --branch master \
   --commit "$release_sha" \
   --limit 10 \
@@ -244,26 +244,23 @@ ci_run_id="$(gh run list \
   --jq 'sort_by(.createdAt) | last? // empty | .databaseId? // empty')"
 ```
 
-GitHub can take a short time to create the run. Retry this exact lookup for at most five minutes. After each lookup require `ci_run_id` to match `^[0-9]+$`; never pass the literal `null` to `gh run watch`. If no valid run appears, report that the workflow did not trigger rather than tagging blindly.
-
-Monitor it to a terminal conclusion:
+Monitor every discovered run to a terminal conclusion:
 
 ```bash
 gh run watch "$ci_run_id" --compact --exit-status
 ```
 
-If CI fails:
+Do not create a release tag until all expected validation workflows have completed successfully for the same `release_sha`. In addition, query all push-triggered runs for the commit and reject the gate if any non-release workflow remains queued or in progress.
+
+If a validation workflow fails:
 
 1. Run `gh run view "$ci_run_id" --log-failed`.
 2. Diagnose the first root cause rather than reacting to downstream failures.
-3. If it is clearly transient and the commit did not change, rerun failed jobs at most twice with `gh run rerun "$ci_run_id" --failed`, monitoring the same run ID after each rerun.
-4. Otherwise reproduce it locally with the narrowest command available.
-5. Fix it, validate the fix, and commit only the relevant files.
-6. Push `master` and resolve the new `release_sha`.
-7. Find and monitor the new `ci.yml` run.
-8. Repeat code-fix cycles for as long as a repository-correctable root cause is found, but stop after ten distinct code-fix attempts and request human intervention rather than looping indefinitely.
+3. Rerun clearly transient failed jobs at most twice with `gh run rerun "$ci_run_id" --failed`; otherwise reproduce, fix, and validate locally.
+4. Commit only relevant fixes, push `master`, resolve the new `release_sha`, and repeat discovery/monitoring for all expected validation workflows.
+5. Stop after ten distinct repository-correctable cycles or when the failure requires unavailable credentials, protected-branch changes, or external platform recovery.
 
-Stop and report if the failure depends on unavailable external credentials, a protected branch policy, or a platform outage that cannot be corrected in the repository. Do not mark the release successful in those cases.
+A successful single workflow does not satisfy this gate when another expected workflow is still running.
 
 ### 7. Create and push the release tag
 
@@ -274,7 +271,9 @@ git fetch origin refs/heads/master:refs/remotes/origin/master
 release_sha="$(git rev-parse origin/master)"
 ```
 
-Require the local `master` commit and `origin/master` to match. If another commit landed while CI was running, fast-forward local `master`, re-run the release-range and SemVer analysis, adjust `VERSION` with `scripts/bump-version.ps1` if the newly included changes require a different target, validate, commit if needed, push, and return to the CI step for the new remote head. Do not tag until this complete loop selects and passes the latest remote head.
+Require the local `master` commit and `origin/master` to match. If another commit landed while validation workflows were running, fast-forward local `master`, re-run the release-range and SemVer analysis, adjust `VERSION` with `scripts/bump-version.ps1` if the newly included changes require a different target, validate, commit if needed, push, and return to the validation-workflow gate for the new remote head. Do not tag until this complete loop selects and passes the latest remote head.
+
+Immediately before tag creation, re-query all workflows for `release_sha`, exclude `release.yml`, and require every applicable validation workflow to be completed with conclusion `success`. If any expected workflow is queued, in progress, missing, cancelled, skipped, or failed, do not create the tag; wait or remediate first.
 
 Set `tag="v${version}"` and inspect local and remote tag state:
 
