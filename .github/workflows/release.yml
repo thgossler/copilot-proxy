@@ -196,7 +196,7 @@ jobs:
           - rid: win-x64
             os: windows-latest
           - rid: win-arm64
-            os: windows-11-arm
+            os: windows-latest
     runs-on: ${{ matrix.os }}
     env:
       HAS_WINDOWS_SIGNING: ${{ secrets['AZURE_CLIENT_ID'] != '' && secrets['AZURE_TENANT_ID'] != '' && secrets['AZURE_SUBSCRIPTION_ID'] != '' && vars['AZURE_CODESIGNING_ENDPOINT'] != '' && vars['AZURE_CODESIGNING_ACCOUNT'] != '' && vars['AZURE_CODESIGNING_PROFILE'] != '' }}
@@ -248,7 +248,9 @@ jobs:
 
       - name: Azure logout
         if: always() && steps.azure-login.outcome != 'skipped'
-        uses: azure/logout@v2
+        shell: pwsh
+        continue-on-error: true
+        run: az logout
 
       - name: Archive Windows release
         shell: pwsh

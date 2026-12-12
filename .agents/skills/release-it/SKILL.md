@@ -33,6 +33,8 @@ dotnet --list-sdks
 
 If authentication, `origin`, PowerShell, or a .NET 11 SDK is unavailable, stop with the exact missing prerequisite. Do not print a raw remote URL because credential-bearing HTTPS remotes can contain secrets. Do not improvise a version edit or bypass GitHub Actions.
 
+Before tagging, inspect the release workflow for signing-action runner compatibility and verify every `uses:` action reference resolves. The runner architecture must support the signing action, not necessarily match the target executable architecture. In particular, run `azure/artifact-signing-action` on a supported `windows-latest` x64 runner even when signing a `win-arm64` PE. Use `az logout` in a PowerShell step for Azure session cleanup; `azure/logout@v2` is not a valid action reference.
+
 ## Core Safety Rules
 
 - Never discard, stash, reset, or commit unrelated user changes.
