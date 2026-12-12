@@ -1,0 +1,514 @@
+<div align="center">
+
+[![Issues][issues-shield]][issues-url]
+[![Forks][forks-shield]][forks-url]
+[![Stargazers][stars-shield]][stars-url]
+[![MIT License][license-shield]][license-url]
+
+</div>
+
+<br />
+<div align="center">
+  <a href="https://github.com/thgossler/copilot-proxy">
+    <img src="images/copilot-proxy-logo.png" alt="Logo" width="96" height="96">
+  </a>
+
+  <h1 align="center">Copilot Proxy</h1>
+
+  <p align="center">
+    Use the models available through your GitHub Copilot subscription<br/>from OpenAI- and Anthropic-compatible clients.
+    <br/><br/>
+    <a href="https://github.com/thgossler/copilot-proxy/issues">Report Bug</a>
+    ·
+    <a href="https://github.com/thgossler/copilot-proxy/issues">Request Feature</a>
+    ·
+    <a href="docs/configuration.md">Documentation</a>
+    ·
+    <a href="#contributing">Contribute</a>
+    ·
+    <a href="#sponsor">Sponsor project</a>
+  </p>
+</div>
+
+## Introduction
+
+Copilot Proxy is a security-hardened, cross-platform local server that
+translates OpenAI and Anthropic API requests into Microsoft Copilot SDK
+sessions. It lets tools that expect standard LLM APIs use models available
+through a GitHub Copilot subscription without requiring application-specific
+provider integration.
+
+Its differentiator is the combination of the official SDK runtime, isolated
+per-request sessions, GitHub Enterprise Cloud data-residency routing, direct TLS,
+optional client authentication, and per-user OS background-service operation.
+
+Example uses include local tools that don't support access key or provider
+subscriptions, agents in containers that don't have Internet but only local
+network access, access Anthropic models from only OpenAI-compatible tools and
+SDKs, access other models from only Anthropic-compatible clients, etc.
+
+The proxy is stateless, loopback-first, and does not execute client tools. Proxy
+sessions use a private Copilot data directory so they do not appear in the
+regular GitHub Copilot CLI or VS Code chat history.
+
+## Features
+
+- Official Microsoft Copilot SDK v2 runtime, with no reverse-engineered Copilot
+  HTTP endpoint dependency
+- OpenAI-compatible Chat Completions, legacy Completions, Responses API, model
+  listing, embeddings, and streaming
+- Anthropic-compatible Messages API, thinking blocks, tool use, token counting,
+  and streaming
+- Vision inputs, system prompts, reasoning effort, usage information, response
+  schemas, and best-effort output length/stop guidance
+- External client-tool handoff: tool declarations are exposed to the model, but
+  the proxy never executes client-owned tools
+- GitHub.com and GitHub Enterprise Cloud authentication, including custom
+  `*.ghe.com` data-residency hosts
+- Native GitHub Enterprise Server 3.22.3+ offline/provider mode, including
+  appliance-hosted model providers and private PAT authentication. This is fully
+  implemented but not yet live-tested against a GHES appliance
+- Isolated proxy login and request state so proxy sessions do not appear in the
+  normal Copilot CLI or VS Code history
+- Per-user background installation for Linux systemd, macOS launchd, and Windows
+  Task Scheduler, with automatic restart and proactive re-authentication prompts
+- Optional bearer/`x-api-key` authentication, direct PFX/PEM TLS, developer
+  certificate trust, and warnings for unsafe network binds
+- BYOK provider configuration and optional Azure AI Foundry passthrough
+- .NET 11, self-contained publishing, and validated Windows, macOS, and Linux
+  binaries for x64 and ARM64
+- Production-style safeguards for a single-user local service: protocol error
+  envelopes, protected service configuration, cleanup that fails closed,
+  bounded request handling, and broad contract/integration coverage
+
+This is not a multi-tenant SaaS gateway. It does not provide per-user billing,
+quota administration, distributed state, high availability, or centralized
+auditing. Use a reverse proxy and an organizational gateway when those controls
+are required.
+
+See [API Compatibility](docs/api-compatibility.md) for endpoint and streaming
+details.
+
+## Requirements
+
+- [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0)
+- [GitHub Copilot CLI](https://github.com/github/copilot-cli)
+- A GitHub Copilot subscription for GitHub.com/GHE.com, or a GHES 3.22.3+
+  instance with an administrator-configured Copilot model provider for GHES mode
+
+The examples use shell-neutral `dotnet` commands. On Windows, use PowerShell or
+Command Prompt; the same `dotnet run`, login, and list-models syntax works in
+all three. For environment variables, use the platform-specific examples below.
+
+The `copilot` executable must be on `PATH`, or pass `--copilot-cli-path <path>`
+to point to it. Windows `.exe`, `.cmd`, and `.bat` command shims are supported.
+
+## Quick Start
+
+Clone and build the project:
+
+```bash
+git clone https://github.com/thgossler/copilot-proxy.git
+cd copilot-proxy
+dotnet build copilot-proxy.sln -c Release
+```
+
+Authenticate the proxy into its isolated Copilot home:
+
+```text
+dotnet run --project CopilotProxy -- login
+```
+
+Use `login --device-code` for headless/remote machines, `login --web-flow` to
+force browser authentication, or `login --with-token` to read a token from
+standard input.
+
+For GitHub Enterprise Cloud with data residency:
+
+```bash
+dotnet run --project CopilotProxy -- --copilot-github-host https://example.ghe.com login
+```
+
+A Business/Enterprise Copilot plan on `github.com` uses the normal GitHub host.
+`--copilot-github-host` is specifically for an Enterprise Cloud data-residency
+tenant such as `example.ghe.com`.
+
+For GitHub Enterprise Server 3.22.3 or later, the appliance administrator must
+first configure a Copilot model provider. Then configure the proxy with the GHES
+hostname and a GHES personal access token. Environment variables are preferred
+for unattended use:
+
+```bash
+export COPILOT_PROVIDER_GHES_HOST=https://ghes.example.com
+export COPILOT_PROVIDER_GHES_TOKEN="$(gh auth token --hostname ghes.example.com)"
+dotnet run --project CopilotProxy -- list-models
+```
+
+GHES provider mode deliberately enables `COPILOT_OFFLINE=true`. It does not use
+`copilot login`, GitHub cloud model selection, cloud telemetry, or OAuth token
+refresh; rotate the static GHES token and restart the proxy when needed. GHES
+support is fully implemented and covered by configuration/unit tests, but has
+not yet been live-tested against a GHES appliance. If you should experience 
+any problems, then please write an issue in this repository.
+
+Start the server:
+
+```bash
+dotnet run --project CopilotProxy -- --host 127.0.0.1 --port 11434
+```
+
+List the models available through the logged-in Copilot subscription:
+
+```bash
+dotnet run --project CopilotProxy -- list-models
+```
+
+## Background Service
+
+Install Copilot Proxy as a per-user background task after authentication. Use
+the built self-contained executable so the service continues to work if the
+source checkout moves or is deleted:
+
+```text
+./CopilotProxy --host 127.0.0.1 --port 11434 service install
+```
+
+Supported supervisors are selected automatically:
+
+- Windows: per-user Task Scheduler login task with restart-on-failure
+- macOS: per-user LaunchAgent with `RunAtLoad` and `KeepAlive`
+- Linux: per-user systemd unit with `Restart=always`
+
+No service installation uses administrator privileges. On headless Linux, run
+`loginctl enable-linger "$(whoami)"` once if the service must start before the
+user logs in. Installation stores server options, including any configured
+secrets, in the per-user
+`~/.copilot-proxy/service/service-options.json` file. It is written with `0600`
+permissions on macOS/Linux and uses the normal private user-profile ACL on
+Windows. Secrets are not placed in systemd, launchd, Task Scheduler arguments,
+or generated scripts.
+
+```text
+CopilotProxy service status
+CopilotProxy service stop
+CopilotProxy service start
+CopilotProxy service restart
+CopilotProxy service uninstall
+```
+
+For GitHub.com and GHE.com, the installed service checks Copilot authentication
+every five minutes. The Copilot SDK/runtime handles normal token refresh silently.
+When refresh is no longer possible, the proxy opens a current-user terminal with a re-authentication
+explanation and runs the isolated login flow. After a successful login, it
+restarts the service. On headless Linux without a terminal emulator, the service
+log contains the equivalent `service reauth` command instead. Run that command
+manually to refresh authentication at any time. GHES mode probes the configured
+provider during startup and every five minutes, but never opens an OAuth login
+terminal. If the PAT is expired or revoked, the probe fails and the service log
+requests token rotation; update `COPILOT_PROVIDER_GHES_TOKEN` in the protected
+service configuration and restart the service.
+
+Keep the default loopback bind address for local-only use. To expose the proxy
+on a machine or public IP address, configure a strong access key through the
+environment so it is not written to shell history or exposed in the process
+list:
+
+```bash
+export COPILOT_PROXY_ACCESS_KEY="$(openssl rand -hex 32)"
+dotnet run --project CopilotProxy -- --host 0.0.0.0 --port 11434 --https \
+  --tls-certificate-path ./server.pfx
+```
+
+Windows PowerShell:
+
+```powershell
+$env:COPILOT_PROXY_ACCESS_KEY = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
+dotnet run --project CopilotProxy -- --host 0.0.0.0 --port 11434 --https `
+  --tls-certificate-path .\server.pfx
+```
+
+A protected PFX or PEM key prompts for its password without echoing it. Use
+`COPILOT_PROXY_TLS_CERTIFICATE_PASSWORD` for unattended startup;
+`--tls-certificate-password` is available but can leak through shell history or
+process listings. The proxy never forwards either access-key or certificate
+password values upstream.
+
+`--https` uses a valid ASP.NET Core HTTPS development certificate from the
+current-user store when one is available. If none exists, Copilot Proxy
+generates and persists a proxy-owned self-signed certificate. This encrypts the
+connection, but a self-signed certificate is not accepted by clients as a
+trusted chain by default. Browsers and strict API clients can therefore display
+a certificate warning or reject the connection.
+
+For convenient local HTTPS, explicitly enable the standard trusted
+development-certificate flow with the `localhost` host:
+
+```bash
+dotnet run --project CopilotProxy -- --host localhost --https --tls-trust
+```
+
+`--tls-trust` runs `dotnet dev-certs https --trust`, creating the standard .NET
+development certificate when needed and asking the operating system to trust
+it. This can display a one-time security prompt and requires the .NET SDK. It
+is opt-in because changing the OS trust store is a security-sensitive action;
+`--https` alone never makes that change. `--tls-trust` requires
+`--host localhost` so it selects the certificate identity supported across .NET
+developer-certificate versions. For a generated proxy certificate with a specific machine name or IP,
+use generated-certificate mode with matching subject alternative names:
+
+```bash
+dotnet run --project CopilotProxy -- --host 0.0.0.0 --https \
+  --tls-certificate-san proxy.example.com \
+  --tls-certificate-san 192.168.1.20
+```
+
+For production or public access, use a certificate issued by a trusted CA for
+the exact client-facing DNS name or IP; `--tls-trust` and the proxy-generated
+certificate are development conveniences, not public certificate deployment.
+Direct HTTPS replaces the plain HTTP listener. A reverse proxy with TLS is
+also supported. Non-loopback bindings produce warnings
+when TLS or an access key is missing; restrict the listener and firewall to the
+clients that need access.
+
+## Client Setup
+
+### OpenAI-compatible clients
+
+Use these values in client applications:
+
+```text
+Base URL: http://127.0.0.1:11434/v1 (or https://... when TLS is enabled)
+API key:  local (or the configured COPILOT_PROXY_ACCESS_KEY)
+Model:    an ID returned by list-models
+```
+
+When access-key protection is enabled, clients must send the key as either
+`Authorization: Bearer <key>` or `x-api-key: <key>`. The OpenAI SDK's API key
+setting sends the bearer header. Anthropic clients normally send `x-api-key`.
+Rotate the key by changing `COPILOT_PROXY_ACCESS_KEY` and restarting the proxy.
+
+Environment variables (macOS/Linux shells):
+
+```bash
+export OPENAI_BASE_URL=http://127.0.0.1:11434/v1
+export OPENAI_API_KEY=local
+```
+
+Environment variables (Windows PowerShell):
+
+```powershell
+$env:OPENAI_BASE_URL = "http://127.0.0.1:11434/v1"
+$env:OPENAI_API_KEY = "local"
+```
+
+Use `/v1/chat/completions` for conventional clients and `/v1/responses` for
+agents that use the Responses API.
+
+### Anthropic-compatible clients
+
+macOS/Linux:
+
+```bash
+export ANTHROPIC_BASE_URL=http://127.0.0.1:11434
+export ANTHROPIC_API_KEY=local
+```
+
+Windows PowerShell:
+
+```powershell
+$env:ANTHROPIC_BASE_URL = "http://127.0.0.1:11434"
+$env:ANTHROPIC_API_KEY = "local"
+```
+
+Claude Code and other Anthropic clients can use `/v1/messages` through the same
+local server.
+
+## Examples
+
+### OpenAI chat completion
+
+```bash
+curl http://127.0.0.1:11434/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "<model-id>",
+    "messages": [
+      {"role": "system", "content": "Be concise."},
+      {"role": "user", "content": "Explain this project in one sentence."}
+    ],
+    "reasoning_effort": "low",
+    "max_completion_tokens": 100
+  }'
+```
+
+Windows PowerShell equivalent:
+
+```powershell
+$body = @{
+  model = "<model-id>"
+  messages = @(
+    @{ role = "system"; content = "Be concise." }
+    @{ role = "user"; content = "Explain this project in one sentence." }
+  )
+  reasoning_effort = "low"
+  max_completion_tokens = 100
+} | ConvertTo-Json -Depth 6
+
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:11434/v1/chat/completions" -ContentType "application/json" -Body $body
+```
+
+### Anthropic Messages
+
+```bash
+curl http://127.0.0.1:11434/v1/messages \
+  -H "Content-Type: application/json" \
+  -H "x-api-key: local" \
+  -H "anthropic-version: 2023-06-01" \
+  -d '{
+    "model": "<model-id>",
+    "max_tokens": 256,
+    "thinking": {"type": "enabled", "budget_tokens": 128},
+    "messages": [{"role": "user", "content": "Hello"}]
+  }'
+```
+
+## Authentication and Session Isolation
+
+The proxy uses a separate `COPILOT_HOME`: `~/.copilot-proxy/copilot` on
+macOS/Linux and `%USERPROFILE%\.copilot-proxy\copilot` on Windows. Its login
+configuration, cache, logs, and request sessions are isolated from the normal
+Copilot CLI/VS Code state, so proxy chats do not appear in their history.
+Copilot Proxy also expands explicit `~`, `~/`, or `~\` path arguments itself;
+this is independent of the shell, since native `cmd.exe` does not expand tilde
+paths. On Windows, prefer `$HOME` in PowerShell or `%USERPROFILE%` in Command
+Prompt. The SDK may still consult normal OS credential stores or GitHub CLI
+authentication when configured to use the logged-in user; session history
+remains separate.
+
+Each API request creates a temporary SDK session. The proxy deletes the session
+when the response or external tool boundary completes, and a cleanup failure
+fails the request rather than being silently ignored. Clients must resend
+conversation history because the proxy does not retain conversations on the
+server.
+
+See [Session Isolation and
+Authentication](docs/session-isolation-and-authentication.md) for token
+authentication, custom homes, and the `--copilot-cli-url` caveat.
+
+## Comparison
+
+The following are the closest visible alternatives by feature overlap and
+adoption. Product and API claims are based on their public documentation, not
+an endorsement or live interoperability test.
+
+| Project | Backend approach | Notable strengths | Main tradeoff versus Copilot Proxy |
+| --- | --- | --- | --- |
+| [ericc-ch/copilot-api](https://github.com/ericc-ch/copilot-api) | Reverse-engineered Copilot API | About 4.2k stars; mature usage dashboard and Claude Code setup | Last code push is older; no documented custom GHE hostname or direct TLS |
+| [voidsteed/copilot-proxy-api](https://github.com/voidsteed/copilot-proxy-api) | Reverse-engineered Copilot API | Active fork; Responses, Anthropic, Gemini, API keys, macOS desktop gateway | No documented `*.ghe.com` host routing; desktop app is macOS-only |
+| [LiteLLM GitHub Copilot provider](https://docs.litellm.ai/docs/providers/github_copilot) | Gateway provider | Enterprise-oriented multi-user auth, virtual keys, GHE.com routing, GitHub App auth, budgets | Operationally heavier; requires running and administering LiteLLM plus its dependencies |
+| [whtsky/copilot2api](https://github.com/whtsky/copilot2api) | Reverse-engineered Copilot API | Current Go releases; OpenAI, Responses, Anthropic, Gemini, embeddings, and Docker | No downstream API-key validation; not an SDK-session isolation design |
+| [tonghaoch/copilot-proxy-go](https://github.com/tonghaoch/copilot-proxy-go) | Reverse-engineered Copilot API | Actively maintained Go proxy with Responses, Anthropic, dashboard, model routing, and API keys | Enterprise account type is supported, but custom `*.ghe.com` host routing is not documented |
+
+Also noteworthy: [skanga/AIProxy](https://github.com/skanga/AIProxy) has a broad
+production-oriented Java gateway and `*.ghe.com` support; [@onklave/copilot-api](https://www.npmjs.com/package/@onklave/copilot-api)
+is another direct GHE Cloud data-residency implementation. They are newer/lower-adoption
+than the five projects above.
+
+Enterprise support has two distinct levels: an `enterprise` or `business`
+account-type selector routes an ordinary github.com subscription correctly;
+a custom GitHub Enterprise Cloud hostname routes authentication and inference to
+a data-residency tenant such as `tenant.ghe.com`. Copilot Proxy supports the
+second case. A separate GitHub Enterprise Server appliance is a third mode: use
+its native offline provider with `--copilot-ghes-host` and
+`--copilot-ghes-token`, not `--copilot-github-host`.
+
+GHES 3.22.3+ support is fully implemented, with unit and configuration coverage,
+but is not yet live-tested against an appliance. One proxy process targets one
+GHES instance; multi-tenant routing between several appliances is intentionally
+outside the current single-user design.
+
+Copilot Proxy is the best fit when you prefer the maintained official SDK,
+per-request session cleanup, private Copilot history, direct TLS/access-key
+controls, and explicit GHE Cloud data-residency support in one lightweight
+.NET executable.
+
+Tagged releases publish self-contained, single-file binaries for Windows, macOS,
+and Linux on x64 and ARM64. Each release includes SHA-256 checksums. The release
+workflow validates that the `vX.Y.Z` tag matches the central `VERSION` file and
+runs the complete build/test suite before publishing. Signing is optional and
+stage-specific: incomplete macOS credentials leave the macOS archive unsigned;
+Apple signing credentials without notarization credentials produce a signed-only
+macOS archive. Complete credentials produce a signed and notarized macOS
+executable. Windows executables are Azure Artifact-signed when the complete OIDC
+and Artifact Signing configuration is present; otherwise they remain unsigned.
+
+## Responsible Use
+
+This project is not affiliated with GitHub or Microsoft. The OpenAI- and
+Anthropic-compatible compatibility surface is provided by this project, not by
+a separately documented GitHub public API. The Copilot SDK is officially
+maintained, but model availability, account policies, and SDK/runtime behavior
+can change. Use the proxy with your own licensed account, follow the GitHub
+Copilot Terms and Acceptable Use Policies, and avoid rapid, bulk, or quota-cycling
+automation. GitHub may rate-limit or restrict account access. Do not expose an
+unprotected listener to an untrusted network.
+
+## Documentation
+
+- [Configuration](docs/configuration.md)
+- [API Compatibility](docs/api-compatibility.md)
+- [Session Isolation and
+  Authentication](docs/session-isolation-and-authentication.md)
+- [Development and Publishing](docs/development.md)
+
+## Technologies
+
+- C# and .NET 11
+- ASP.NET Core Minimal APIs
+- Microsoft Copilot SDK v2
+- Microsoft ML tokenizers
+- System.CommandLine
+- xUnit and ASP.NET Core TestHost
+
+## Report Bugs
+
+Open an issue with reproduction steps, the client/API shape used, the selected
+model, and the relevant non-sensitive log output. Do not include access tokens
+or private prompts.
+
+## Sponsor
+
+If you are using the tool but are unable to contribute technically, please
+consider promoting it and donating an amount that reflects its value to you. You
+can do so either via PayPal
+
+[![Donate via PayPal](https://www.paypalobjects.com/en_US/i/btn/btn_donate_LG.gif)](https://www.paypal.com/donate/?hosted_button_id=JVG7PFJ8DMW7J)
+
+or via [GitHub Sponsors](https://github.com/sponsors/thgossler).
+
+## Contributing
+
+Contributions are welcome. Please open an issue for larger changes before
+submitting a pull request.
+
+1. Fork the repository.
+2. Create a focused branch.
+3. Add or update tests for the behavior you change.
+4. Run `dotnet test copilot-proxy.sln -c Release`.
+5. Open a pull request with a clear description and validation evidence.
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
+
+<!-- MARKDOWN LINKS & IMAGES (https://www.markdownguide.org/basic-syntax/#reference-style-links) -->
+[contributors-shield]: https://img.shields.io/github/contributors/thgossler/copilot-proxy.svg
+[contributors-url]: https://github.com/thgossler/copilot-proxy/graphs/contributors
+[forks-shield]: https://img.shields.io/github/forks/thgossler/copilot-proxy.svg
+[forks-url]: https://github.com/thgossler/copilot-proxy/network/members
+[stars-shield]: https://img.shields.io/github/stars/thgossler/copilot-proxy.svg
+[stars-url]: https://github.com/thgossler/copilot-proxy/stargazers
+[issues-shield]: https://img.shields.io/github/issues/thgossler/copilot-proxy.svg
+[issues-url]: https://github.com/thgossler/copilot-proxy/issues
+[license-shield]: https://img.shields.io/github/license/thgossler/copilot-proxy.svg
+[license-url]: https://github.com/thgossler/copilot-proxy/blob/main/LICENSE

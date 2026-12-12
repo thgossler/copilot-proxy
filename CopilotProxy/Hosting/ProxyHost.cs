@@ -1,0 +1,311 @@
+// (c) Copyright Thomas Gossler, 2026
+// SPDX-License-Identifier: MIT
+
+using System.Net;
+using System.Security.Cryptography.X509Certificates;
+using CopilotProxy.Cli;
+using CopilotProxy.Endpoints;
+using CopilotProxy.Services;
+using CopilotProxy.Services.BackgroundService;
+using Microsoft.AspNetCore.Http.Json;
+
+namespace CopilotProxy.Hosting;
+
+/// <summary>
+/// Composes the ASP.NET Core application, Copilot services, middleware, and protocol endpoints.
+/// </summary>
+internal static class ProxyHost
+{
+    public static async Task RunAsync(ProxyOptions options, CancellationToken cancellationToken)
+    {
+        if (options.Tls.Enabled)
+        {
+            await TlsCertificateProvider.TrustDeveloperCertificateAsync(options, cancellationToken);
+        }
+
+        var resolvedTlsCertificate = options.Tls.Enabled
+            ? TlsCertificateProvider.Resolve(options, ConsolePasswordReader.Read)
+            : null;
+        using var tlsCertificate = resolvedTlsCertificate?.Certificate;
+        var app = BuildApplication(options, tlsCertificate);
+        var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("CopilotProxy");
+        var backend = app.Services.GetRequiredService<ICopilotBackend>();
+
+        if (resolvedTlsCertificate?.Generated == true)
+        {
+            var persistence = resolvedTlsCertificate.Persisted
+                ? "It was saved to the current user's certificate store and will be reused."
+                : "It could not be persisted and a new certificate will be generated on the next start.";
+            logger.LogWarning(
+                "HTTPS is using a generated self-signed certificate. Clients must explicitly trust it; for local loopback HTTPS use --tls-trust. {Persistence}",
+                persistence);
+        }
+
+        if (!options.Tls.Enabled && !IsLoopbackHost(options.Host))
+        {
+            logger.LogWarning(
+                "The proxy is bound to {Host} without TLS. Use --https before sending access keys over a network.",
+                options.Host);
+        }
+
+        if (string.IsNullOrWhiteSpace(options.AccessKey) &&
+            !IsLoopbackHost(options.Host))
+        {
+            logger.LogWarning(
+                "The proxy is bound to {Host} without an access key. Configure --access-key or COPILOT_PROXY_ACCESS_KEY before exposing it to a network.",
+                options.Host);
+        }
+
+        try
+        {
+            await StartBackendAsync(backend, logger, cancellationToken);
+            if (options.GitHubEnterpriseServer.IsConfigured)
+            {
+                var status = await backend.GetAuthenticationStatusAsync(cancellationToken);
+                if (!status.IsAuthenticated)
+                {
+                    throw new InvalidOperationException(
+                        status.StatusMessage ?? "The GitHub Enterprise Server provider is unavailable.");
+                }
+
+                logger.LogInformation(
+                    "GitHub Enterprise Server provider is reachable at {Host}.",
+                    status.Host);
+            }
+        }
+        catch (Exception exception)
+        {
+            if (options.Service.Managed &&
+                !options.Byok.IsConfigured &&
+                !options.GitHubEnterpriseServer.IsConfigured)
+            {
+                logger.LogWarning(
+                    exception,
+                    "Copilot Proxy could not start its managed Copilot runtime; requesting interactive re-authentication.");
+                await new InteractiveReauthenticationPrompt(options, logger).RequestAsync(cancellationToken);
+            }
+
+            throw;
+        }
+
+        await using var authenticationMonitor = new BackgroundAuthenticationMonitor(backend, options, logger);
+        authenticationMonitor.Start(cancellationToken);
+        ConfigureMiddleware(app, logger);
+        ConfigureEndpoints(app);
+
+        app.Urls.Clear();
+        app.Urls.Add(BuildListenerUrl(options));
+
+        try
+        {
+            await app.RunAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            logger.LogInformation("Shutdown requested.");
+        }
+        catch (Exception ex)
+        {
+            logger.LogCritical(ex, "Proxy host terminated unexpectedly.");
+            throw;
+        }
+        finally
+        {
+            await StopBackendAsync(backend, logger);
+        }
+    }
+
+    internal static bool IsLoopbackHost(string? host)
+    {
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            return false;
+        }
+
+        var normalized = host.Trim('[', ']');
+        return string.Equals(normalized, "localhost", StringComparison.OrdinalIgnoreCase) ||
+            IPAddress.TryParse(normalized, out var address) && IPAddress.IsLoopback(address);
+    }
+
+    internal static string BuildListenerUrl(ProxyOptions options)
+    {
+        var host = options.Host.Trim();
+        if (IPAddress.TryParse(host.Trim('[', ']'), out var address) &&
+            address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+        {
+            host = $"[{host.Trim('[', ']')}]";
+        }
+
+        var scheme = options.Tls.Enabled ? "https" : "http";
+        return $"{scheme}://{host}:{options.Port}";
+    }
+
+    private static WebApplication BuildApplication(
+        ProxyOptions options,
+        X509Certificate2? tlsCertificate)
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.Logging.AddSimpleConsole();
+        builder.Logging.SetMinimumLevel(LogLevelParser.Parse(options.LogLevel));
+        if (tlsCertificate != null)
+        {
+            ConfigureKestrelHttps(builder.WebHost, tlsCertificate);
+        }
+
+        builder.Services.Configure<JsonOptions>(configuration =>
+        {
+            configuration.SerializerOptions.PropertyNameCaseInsensitive = true;
+        });
+
+        builder.Services.AddSingleton(options);
+        builder.Services.AddSingleton<ICopilotBackend, CopilotSdkBackend>();
+        builder.Services.AddHttpClient<IAzureFoundryProxy, AzureFoundryProxy>();
+        builder.Services.AddSingleton<ModelCatalog>();
+        builder.Services.AddCors(cors =>
+        {
+            cors.AddDefaultPolicy(policy => policy
+                .SetIsOriginAllowed(_ => true)
+                .AllowAnyHeader()
+                .AllowAnyMethod()
+                .WithExposedHeaders("x-copilot-proxy-cache"));
+        });
+
+        return builder.Build();
+    }
+
+    internal static void ConfigureKestrelHttps(
+        IWebHostBuilder webHost,
+        X509Certificate2 certificate)
+    {
+        webHost.ConfigureKestrel(kestrel =>
+        {
+            kestrel.ConfigureHttpsDefaults(https => https.ServerCertificate = certificate);
+        });
+    }
+
+    private static async Task StartBackendAsync(
+        ICopilotBackend backend,
+        ILogger logger,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await backend.StartAsync(cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            logger.LogCritical(ex, "Failed to start GitHub Copilot backend. Verify Copilot CLI login and options.");
+            throw;
+        }
+    }
+
+    private static async Task StopBackendAsync(ICopilotBackend backend, ILogger logger)
+    {
+        try
+        {
+            await backend.StopAsync();
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Failed to stop Copilot backend cleanly.");
+        }
+    }
+
+    private static void ConfigureMiddleware(WebApplication app, ILogger logger)
+    {
+        app.Use(async (context, next) =>
+        {
+            if (ApiRequestGuard.RejectConflictingFramingHeaders(context))
+            {
+                return;
+            }
+
+            await next();
+        });
+        app.UseCors();
+
+        app.Use(async (context, next) =>
+        {
+            var options = context.RequestServices.GetRequiredService<ProxyOptions>();
+            if (await AccessKeyGuard.RejectUnauthorizedAsync(context, options.AccessKey))
+            {
+                return;
+            }
+
+            await next();
+        });
+
+        app.Use(async (context, next) =>
+        {
+            try
+            {
+                await next();
+            }
+            catch (ApiException apiException)
+            {
+                if (context.Response.HasStarted)
+                {
+                    logger.LogWarning(apiException, "API request failed after response streaming started.");
+                    await ApiErrorResponder.WriteSseErrorAsync(context, apiException, context.RequestAborted);
+                    return;
+                }
+
+                var result = ApiErrorResponder.ToResult(apiException, ApiErrorResponder.DetectStyle(context.Request));
+                await result.ExecuteAsync(context);
+            }
+            catch (Exception exception)
+            {
+                logger.LogError(exception, "Unhandled proxy request failure.");
+                var generic = new ApiException(500, "internal_error", "An unexpected proxy error occurred.", "api_error");
+                if (context.Response.HasStarted)
+                {
+                    await ApiErrorResponder.WriteSseErrorAsync(context, generic, context.RequestAborted);
+                    return;
+                }
+
+                var result = ApiErrorResponder.ToResult(generic, ApiErrorResponder.DetectStyle(context.Request));
+                await result.ExecuteAsync(context);
+            }
+        });
+
+        app.UseStatusCodePages(async statusCodeContext =>
+        {
+            var http = statusCodeContext.HttpContext;
+            if (http.Response.HasStarted ||
+                !http.Request.Path.StartsWithSegments("/v1", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            var style = ApiErrorResponder.DetectStyle(http.Request);
+            if (http.Response.StatusCode == StatusCodes.Status404NotFound)
+            {
+                var exception = new ApiException(404, "not_found", $"Route '{http.Request.Path}' was not found.");
+                await ApiErrorResponder.ToResult(exception, style).ExecuteAsync(http);
+            }
+            else if (http.Response.StatusCode == StatusCodes.Status405MethodNotAllowed)
+            {
+                var exception = new ApiException(
+                    405,
+                    "method_not_allowed",
+                    $"Method '{http.Request.Method}' is not allowed for '{http.Request.Path}'.");
+                await ApiErrorResponder.ToResult(exception, style).ExecuteAsync(http);
+            }
+        });
+    }
+
+    private static void ConfigureEndpoints(WebApplication app)
+    {
+        app.MapGet("/", () => Results.Text("Copilot Proxy is running"));
+        app.MapGet("/health", (ICopilotBackend backend) => Results.Json(new
+        {
+            status = "ok",
+            default_model = backend.DefaultModel
+        }));
+
+        OpenAiEndpoints.Map(app);
+        OpenAiResponsesEndpoint.Map(app);
+        AnthropicEndpoints.Map(app);
+    }
+}

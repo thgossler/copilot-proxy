@@ -1,0 +1,309 @@
+# Optional signing configuration:
+# macOS secrets: APPLE_CERTIFICATE_P12_BASE64, APPLE_CERTIFICATE_PASSWORD,
+# APPLE_SIGNING_IDENTITY, APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD
+# Windows signing secrets: AZURE_CLIENT_ID, AZURE_TENANT_ID,
+# AZURE_SUBSCRIPTION_ID
+# Windows signing variables: AZURE_CODESIGNING_ENDPOINT,
+# AZURE_CODESIGNING_ACCOUNT, AZURE_CODESIGNING_PROFILE
+# Missing credentials leave the corresponding artifacts unsigned.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - v*
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.version.outputs.value }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate tag version
+        id: version
+        shell: bash
+        run: |
+          version="$(tr -d '[:space:]' < VERSION)"
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "Tag $GITHUB_REF_NAME does not match VERSION $version." >&2
+            exit 1
+          fi
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 11.0.x
+
+      - name: Restore
+        run: dotnet restore copilot-proxy.sln
+
+      - name: Build
+        run: dotnet build copilot-proxy.sln --no-restore --configuration Release
+
+      - name: Test
+        run: dotnet test copilot-proxy.sln --no-build --no-restore --configuration Release
+
+  publish:
+    needs: validate
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: win-x64
+            os: windows-latest
+          - rid: win-arm64
+            os: windows-11-arm
+          - rid: osx-x64
+            os: macos-15-intel
+          - rid: osx-arm64
+            os: macos-latest
+          - rid: linux-x64
+            os: ubuntu-latest
+          - rid: linux-arm64
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    env:
+      HAS_APPLE_SIGNING: ${{ secrets['APPLE_CERTIFICATE_P12_BASE64'] != '' && secrets['APPLE_CERTIFICATE_PASSWORD'] != '' && secrets['APPLE_SIGNING_IDENTITY'] != '' }}
+      HAS_APPLE_NOTARIZATION: ${{ secrets['APPLE_CERTIFICATE_P12_BASE64'] != '' && secrets['APPLE_CERTIFICATE_PASSWORD'] != '' && secrets['APPLE_SIGNING_IDENTITY'] != '' && secrets['APPLE_ID'] != '' && secrets['APPLE_TEAM_ID'] != '' && secrets['APPLE_APP_PASSWORD'] != '' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 11.0.x
+
+      - name: Publish
+        shell: bash
+        run: >-
+          dotnet publish CopilotProxy/CopilotProxy.csproj
+          --configuration Release
+          --runtime ${{ matrix.rid }}
+          --self-contained true
+          --output publish/${{ matrix.rid }}
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:EnableCompressionInSingleFile=true
+
+      - name: Import Apple Developer ID certificate
+        if: runner.os == 'macOS' && env.HAS_APPLE_SIGNING == 'true'
+        id: apple-keychain
+        env:
+          APPLE_CERTIFICATE_P12_BASE64: ${{ secrets['APPLE_CERTIFICATE_P12_BASE64'] }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets['APPLE_CERTIFICATE_PASSWORD'] }}
+        shell: bash
+        run: |
+          keychain="$RUNNER_TEMP/copilot-proxy.keychain-db"
+          keychain_password="$(openssl rand -base64 24)"
+          certificate="$RUNNER_TEMP/developer-id.p12"
+          echo "$APPLE_CERTIFICATE_P12_BASE64" | base64 --decode > "$certificate"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$certificate" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$keychain_password" "$keychain"
+          security list-keychains -d user -s "$keychain" \
+            $(security list-keychains -d user | sed 's/"//g')
+          rm -f "$certificate"
+
+      - name: Sign macOS executable
+        if: runner.os == 'macOS' && env.HAS_APPLE_SIGNING == 'true'
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets['APPLE_SIGNING_IDENTITY'] }}
+        shell: bash
+        run: |
+          executable="publish/${{ matrix.rid }}/CopilotProxy"
+          codesign --force --options runtime --timestamp \
+            --entitlements scripts/macos-entitlements.plist \
+            --sign "$APPLE_SIGNING_IDENTITY" "$executable"
+          codesign --verify --strict --verbose=2 "$executable"
+
+      - name: Notarize macOS executable
+        if: runner.os == 'macOS' && env.HAS_APPLE_NOTARIZATION == 'true'
+        env:
+          APPLE_ID: ${{ secrets['APPLE_ID'] }}
+          APPLE_TEAM_ID: ${{ secrets['APPLE_TEAM_ID'] }}
+          APPLE_APP_PASSWORD: ${{ secrets['APPLE_APP_PASSWORD'] }}
+        shell: bash
+        run: |
+          executable="publish/${{ matrix.rid }}/CopilotProxy"
+          archive="$RUNNER_TEMP/CopilotProxy-${{ matrix.rid }}-notarize.zip"
+          ditto -c -k --keepParent "$executable" "$archive"
+          xcrun notarytool submit "$archive" \
+            --apple-id "$APPLE_ID" \
+            --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_PASSWORD" \
+            --wait
+          codesign --verify --strict --verbose=2 "$executable"
+          rm -f "$archive"
+
+      - name: Remove Apple signing keychain
+        if: always() && runner.os == 'macOS' && steps.apple-keychain.outcome != 'skipped'
+        shell: bash
+        run: |
+          keychain="$RUNNER_TEMP/copilot-proxy.keychain-db"
+          if [[ -e "$keychain" ]]; then
+            security delete-keychain "$keychain"
+          fi
+          rm -f "$RUNNER_TEMP/developer-id.p12"
+
+      - name: Archive Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archive = "copilot-proxy-${{ needs.validate.outputs.version }}-${{ matrix.rid }}.zip"
+          Compress-Archive -Path "publish/${{ matrix.rid }}/*" -DestinationPath $archive -Force
+
+      - name: Archive Unix
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          archive="copilot-proxy-${{ needs.validate.outputs.version }}-${{ matrix.rid }}.tar.gz"
+          tar -C "publish/${{ matrix.rid }}" -czf "$archive" .
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ startsWith(matrix.rid, 'win-') && format('unsigned-{0}', matrix.rid) || matrix.rid }}
+          path: |
+            copilot-proxy-${{ needs.validate.outputs.version }}-${{ matrix.rid }}.zip
+            copilot-proxy-${{ needs.validate.outputs.version }}-${{ matrix.rid }}.tar.gz
+          if-no-files-found: error
+
+  sign-windows:
+    needs: [validate, publish]
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: win-x64
+            os: windows-latest
+          - rid: win-arm64
+            os: windows-11-arm
+    runs-on: ${{ matrix.os }}
+    env:
+      HAS_WINDOWS_SIGNING: ${{ secrets['AZURE_CLIENT_ID'] != '' && secrets['AZURE_TENANT_ID'] != '' && secrets['AZURE_SUBSCRIPTION_ID'] != '' && vars['AZURE_CODESIGNING_ENDPOINT'] != '' && vars['AZURE_CODESIGNING_ACCOUNT'] != '' && vars['AZURE_CODESIGNING_PROFILE'] != '' }}
+    steps:
+      - name: Download unsigned Windows archive
+        uses: actions/download-artifact@v4
+        with:
+          name: unsigned-${{ matrix.rid }}
+          path: package
+
+      - name: Extract Windows archive
+        shell: pwsh
+        run: |
+          $archive = Get-ChildItem package -Filter '*.zip' | Select-Object -First 1
+          if (-not $archive) {
+            throw 'Unsigned Windows archive was not found.'
+          }
+          Expand-Archive -Path $archive.FullName -DestinationPath "publish/${{ matrix.rid }}" -Force
+
+      - name: Azure login for Artifact Signing
+        if: env.HAS_WINDOWS_SIGNING == 'true'
+        id: azure-login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets['AZURE_CLIENT_ID'] }}
+          tenant-id: ${{ secrets['AZURE_TENANT_ID'] }}
+          subscription-id: ${{ secrets['AZURE_SUBSCRIPTION_ID'] }}
+
+      - name: Sign Windows executable
+        if: env.HAS_WINDOWS_SIGNING == 'true'
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars['AZURE_CODESIGNING_ENDPOINT'] }}
+          signing-account-name: ${{ vars['AZURE_CODESIGNING_ACCOUNT'] }}
+          certificate-profile-name: ${{ vars['AZURE_CODESIGNING_PROFILE'] }}
+          files: ${{ github.workspace }}\publish\${{ matrix.rid }}\CopilotProxy.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Verify Windows signature
+        if: env.HAS_WINDOWS_SIGNING == 'true'
+        shell: pwsh
+        run: |
+          $signature = Get-AuthenticodeSignature "publish/${{ matrix.rid }}/CopilotProxy.exe"
+          if ($signature.Status -ne 'Valid') {
+            throw "Windows signing verification failed: $($signature.Status)"
+          }
+
+      - name: Azure logout
+        if: always() && steps.azure-login.outcome != 'skipped'
+        uses: azure/logout@v2
+
+      - name: Archive Windows release
+        shell: pwsh
+        run: |
+          $archive = "copilot-proxy-${{ needs.validate.outputs.version }}-${{ matrix.rid }}.zip"
+          Compress-Archive -Path "publish/${{ matrix.rid }}/*" -DestinationPath $archive -Force
+
+      - name: Upload final Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.rid }}
+          path: copilot-proxy-${{ needs.validate.outputs.version }}-${{ matrix.rid }}.zip
+          if-no-files-found: error
+
+  release:
+    needs: [validate, publish, sign-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download final Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: win-*
+          path: release
+          merge-multiple: true
+
+      - name: Download macOS artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: osx-*
+          path: release
+          merge-multiple: true
+
+      - name: Download Linux artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: linux-*
+          path: release
+          merge-multiple: true
+
+      - name: Generate checksums
+        shell: bash
+        run: |
+          cd release
+          shasum -a 256 *.zip *.tar.gz > SHA256SUMS
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "$GITHUB_REF_NAME"
+          release/*
+          --repo "$GITHUB_REPOSITORY"
+          --title "Copilot Proxy ${{ needs.validate.outputs.version }}"
+          --generate-notes
+          --verify-tag

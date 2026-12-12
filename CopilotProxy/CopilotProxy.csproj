@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RuntimeIdentifiers>win-x64;win-arm64;osx-x64;osx-arm64;linux-x64;linux-arm64</RuntimeIdentifiers>
+    <Title>Copilot Proxy</Title>
+    <Description>Local OpenAI- and Anthropic-compatible proxy for GitHub Copilot models.</Description>
+    <Version>$(CopilotProxyVersion)</Version>
+    <AssemblyVersion>$(CopilotProxyAssemblyVersion)</AssemblyVersion>
+    <FileVersion>$(CopilotProxyAssemblyVersion)</FileVersion>
+    <InformationalVersion>$(CopilotProxyVersion)</InformationalVersion>
+    <PackageVersion>$(CopilotProxyVersion)</PackageVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Copilot.SDK" Version="2.0.12" />
+    <PackageReference Include="Microsoft.Bcl.Memory" Version="11.0.1" />
+    <PackageReference Include="Microsoft.Extensions.AI.Abstractions" Version="11.1.0" />
+    <PackageReference Include="Microsoft.ML.Tokenizers" Version="3.0.0" />
+    <PackageReference Include="Microsoft.ML.Tokenizers.Data.O200kBase" Version="3.0.0" />
+    <PackageReference Include="Microsoft.ML.Tokenizers.Data.Cl100kBase" Version="3.0.0" />
+    <PackageReference Include="System.CommandLine" Version="3.0.1" />
+  </ItemGroup>
+
+</Project>

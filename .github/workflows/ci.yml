@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 11.0.x
+
+      - name: Restore
+        run: dotnet restore copilot-proxy.sln
+
+      - name: Build
+        run: dotnet build copilot-proxy.sln --no-restore --configuration Release
+
+      - name: Test
+        run: dotnet test copilot-proxy.sln --no-build --no-restore --configuration Release

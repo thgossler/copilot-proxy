@@ -1,0 +1,18 @@
+<Project>
+  <PropertyGroup>
+    <CopilotProxyVersion>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)VERSION').Trim())</CopilotProxyVersion>
+    <CopilotProxyAssemblyVersion>$(CopilotProxyVersion).0</CopilotProxyAssemblyVersion>
+    <Authors>Thomas Gossler</Authors>
+    <Company>Thomas Gossler</Company>
+    <Product>Copilot Proxy</Product>
+    <Copyright>(c) Copyright Thomas Gossler, 2026</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/thgossler/copilot-proxy</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/thgossler/copilot-proxy.git</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <NeutralLanguage>en</NeutralLanguage>
+    <Deterministic>true</Deterministic>
+    <DebugType Condition="'$(Configuration)' == 'Release'">embedded</DebugType>
+    <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
+  </PropertyGroup>
+</Project>

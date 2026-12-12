@@ -1,0 +1,93 @@
+// (c) Copyright Thomas Gossler, 2026
+// SPDX-License-Identifier: MIT
+
+using System.CommandLine;
+using CopilotProxy.Hosting;
+using CopilotProxy.Services;
+
+namespace CopilotProxy.Cli;
+
+/// <summary>
+/// Owns the root command, subcommands, option parsing, and application cancellation policy.
+/// </summary>
+internal static class ProxyCommandLine
+{
+    public static async Task<int> InvokeAsync(string[] args)
+    {
+        var root = CreateRootCommand();
+        var parseResult = root.Parse(args, new ParserConfiguration());
+        using var cancellation = new CancellationTokenSource();
+        Console.CancelKeyPress += HandleCancellation;
+
+        try
+        {
+            var exitCode = await parseResult.InvokeAsync(
+                new InvocationConfiguration { EnableDefaultExceptionHandler = true },
+                cancellation.Token);
+            return cancellation.IsCancellationRequested ? 0 : exitCode;
+        }
+        finally
+        {
+            Console.CancelKeyPress -= HandleCancellation;
+        }
+
+        void HandleCancellation(object? sender, ConsoleCancelEventArgs eventArgs)
+        {
+            eventArgs.Cancel = true;
+            cancellation.Cancel();
+        }
+    }
+
+    public static RootCommand CreateRootCommand()
+    {
+        var options = new ProxyCommandLineOptions();
+        var root = new RootCommand("GitHub Copilot proxy with OpenAI- and Anthropic-compatible endpoints");
+
+        foreach (var option in options.All)
+        {
+            root.Add(option);
+        }
+
+        root.SetAction(async (parseResult, cancellationToken) =>
+        {
+            await Hosting.ProxyHost.RunAsync(options.Bind(parseResult), cancellationToken);
+        });
+
+        root.Subcommands.Add(CreateListModelsCommand(options));
+        root.Subcommands.Add(CreateLoginCommand(options));
+        root.Subcommands.Add(ProxyServiceCommand.Create(options));
+        return root;
+    }
+
+    private static Command CreateListModelsCommand(ProxyCommandLineOptions options)
+    {
+        var command = new Command(
+            "list-models",
+            "List models available via the Microsoft Copilot SDK and exit.");
+        command.SetAction(async (parseResult, cancellationToken) =>
+        {
+            await CopilotCliCommands.PrintModelsAsync(options.Bind(parseResult), cancellationToken);
+        });
+        return command;
+    }
+
+    private static Command CreateLoginCommand(ProxyCommandLineOptions options)
+    {
+        var command = new Command(
+            "login",
+            "Authenticate the Copilot CLI into the proxy-owned isolated data directory.");
+        var loginOptions = new LoginCommandOptions();
+        foreach (var option in loginOptions.All)
+        {
+            command.Add(option);
+        }
+        command.SetAction(async (parseResult, cancellationToken) =>
+        {
+            return await CopilotCliCommands.LoginAsync(
+                options.Bind(parseResult),
+                loginOptions.Bind(parseResult),
+                cancellationToken);
+        });
+        return command;
+    }
+}

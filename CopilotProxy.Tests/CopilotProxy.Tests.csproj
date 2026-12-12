@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <Title>Copilot Proxy Tests</Title>
+    <Description>Contract and integration tests for Copilot Proxy.</Description>
+    <Version>$(CopilotProxyVersion)</Version>
+    <AssemblyVersion>$(CopilotProxyAssemblyVersion)</AssemblyVersion>
+    <FileVersion>$(CopilotProxyAssemblyVersion)</FileVersion>
+    <InformationalVersion>$(CopilotProxyVersion)</InformationalVersion>
+    <PackageVersion>$(CopilotProxyVersion)</PackageVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="10.1.1" />
+    <PackageReference Include="Microsoft.AspNetCore.TestHost" Version="11.0.1" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.analyzers" Version="2.4.0" PrivateAssets="all" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\CopilotProxy\CopilotProxy.csproj" />
+  </ItemGroup>
+
+</Project>

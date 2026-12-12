@@ -1,0 +1,1370 @@
+// (c) Copyright Thomas Gossler, 2026
+// SPDX-License-Identifier: MIT
+
+using System.CommandLine;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
+using System.Xml.Linq;
+using CopilotProxy.Cli;
+using CopilotProxy.Hosting;
+using CopilotProxy.Services.BackgroundService;
+using CopilotProxy.Models;
+using CopilotProxy.Services;
+using Microsoft.Copilot;
+using Microsoft.Copilot.Rpc;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Json;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace CopilotProxy.Tests;
+
+public class CompatibilityTests
+{
+    [Fact]
+    public async Task OpenAiErrorEnvelope_IsReturnedInExpectedShape()
+    {
+        var ex = new ApiException(400, "model_not_found", "Model missing", "invalid_request_error");
+        var result = ApiErrorResponder.ToResult(ex, ApiStyle.OpenAi);
+
+        var context = CreateHttpContext();
+        context.Response.Body = new MemoryStream();
+
+        await result.ExecuteAsync(context);
+
+        context.Response.Body.Position = 0;
+        using var doc = await JsonDocument.ParseAsync(context.Response.Body);
+        Assert.Equal(400, context.Response.StatusCode);
+        Assert.Equal("Model missing", doc.RootElement.GetProperty("error").GetProperty("message").GetString());
+        Assert.Equal("model_not_found", doc.RootElement.GetProperty("error").GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task AnthropicErrorEnvelope_IsReturnedInExpectedShape()
+    {
+        var ex = new ApiException(404, "not_found_error", "missing", "not_found_error");
+        var result = ApiErrorResponder.ToResult(ex, ApiStyle.Anthropic);
+
+        var context = CreateHttpContext();
+        context.Response.Body = new MemoryStream();
+
+        await result.ExecuteAsync(context);
+
+        context.Response.Body.Position = 0;
+        using var doc = await JsonDocument.ParseAsync(context.Response.Body);
+        Assert.Equal(404, context.Response.StatusCode);
+        Assert.Equal("error", doc.RootElement.GetProperty("type").GetString());
+        Assert.Equal("missing", doc.RootElement.GetProperty("error").GetProperty("message").GetString());
+        Assert.Equal("not_found_error", doc.RootElement.GetProperty("error").GetProperty("type").GetString());
+    }
+
+    [Fact]
+    public void SdkToolRequests_AreMappedToCopilotToolCalls()
+    {
+        var mapped = CopilotToolMapper.Map(new[]
+        {
+            new AssistantMessageToolRequest
+            {
+                ToolCallId = "call_123",
+                Name = "get_weather",
+                Arguments = JsonSerializer.SerializeToElement(new { city = "Berlin" }),
+                Type = AssistantMessageToolRequestType.Function
+            }
+        });
+
+        var call = Assert.Single(mapped);
+        Assert.Equal("call_123", call.ToolCallId);
+        Assert.Equal("get_weather", call.Name);
+        Assert.Contains("Berlin", call.ArgumentsJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ClientTools_AreRegisteredAsDeclarations()
+    {
+        var declarations = CopilotRuntimeConfiguration.BuildClientToolDeclarations([
+            new ToolDefinition
+            {
+                Name = "lookup_value",
+                Description = "Look up a named value.",
+                Parameters = JsonSerializer.SerializeToElement(new
+                {
+                    type = "object",
+                    properties = new { name = new { type = "string" } },
+                    required = new[] { "name" }
+                })
+            }
+        ]);
+
+        var declaration = Assert.Single(declarations);
+        Assert.Equal("lookup_value", declaration.Name);
+        Assert.Equal("Look up a named value.", declaration.Description);
+        Assert.True(Assert.IsType<bool>(declaration.AdditionalProperties?["skip_permission"]));
+    }
+
+    [Fact]
+    public void AvailableTools_EnforcesClientToolChoice()
+    {
+        var tools = new List<ToolDefinition>
+        {
+            new() { Name = "lookup_value" },
+            new() { Name = "other_tool" }
+        };
+
+        Assert.Empty(CopilotRuntimeConfiguration.BuildAvailableTools(tools, new ToolChoice { Mode = "none" }));
+        Assert.Equal(["custom:*"], CopilotRuntimeConfiguration.BuildAvailableTools(tools, new ToolChoice { Mode = "required" }));
+        Assert.Equal(
+            ["custom:lookup_value"],
+            CopilotRuntimeConfiguration.BuildAvailableTools(
+                tools,
+                new ToolChoice { Mode = "function", FunctionName = "lookup_value" }));
+    }
+
+    [Fact]
+    public void ToolCallParser_ExtractsXmlCallsAndPreservesText()
+    {
+        var content = "I will check.\n<tool_call id=\"call_123\" name=\"get_weather\">\n{\"city\":\"Berlin\"}\n</tool_call>";
+
+        Assert.True(ToolCallParser.TryExtract(content, out var calls, out var remaining));
+        var call = Assert.Single(calls);
+        Assert.Equal("call_123", call.ToolCallId);
+        Assert.Equal("get_weather", call.Name);
+        Assert.Equal("{\"city\":\"Berlin\"}", call.ArgumentsJson);
+        Assert.Equal("I will check.", remaining);
+    }
+
+    [Fact]
+    public void ToolCallParser_ExtractsWholeResponseJsonCalls()
+    {
+        var content = "{\"tool_calls\":[{\"id\":\"call_123\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"Berlin\\\"}\"}}]}";
+
+        Assert.True(ToolCallParser.TryExtract(content, out var calls, out var remaining));
+        Assert.Equal("call_123", Assert.Single(calls).ToolCallId);
+        Assert.Equal(string.Empty, remaining);
+    }
+
+    [Fact]
+    public async Task ModelCatalog_FindModel_ResolvesByIdOrNameAndDefault()
+    {
+        var backend = new FakeBackend
+        {
+            DefaultModel = "model-b"
+        };
+        backend.Models.Add(new Model { Id = "model-a", Name = "Alpha" });
+        backend.Models.Add(new Model { Id = "model-b", Name = "Beta" });
+
+        var catalog = new ModelCatalog(backend);
+        var byId = await catalog.FindModelAsync("model-a", CancellationToken.None);
+        var byName = await catalog.FindModelAsync("Beta", CancellationToken.None);
+        var byDefault = await catalog.FindModelAsync(null, CancellationToken.None);
+
+        Assert.Equal("model-a", byId?.Id);
+        Assert.Equal("model-b", byName?.Id);
+        Assert.Equal("model-b", byDefault?.Id);
+    }
+
+    [Theory]
+    [InlineData("/v1/chat/completions", ApiStyle.OpenAi)]
+    [InlineData("/v1/messages", ApiStyle.Anthropic)]
+    [InlineData("/v1/completions", ApiStyle.OpenAi)]
+    public void DetectStyle_UsesExpectedPathPrefixes(string path, ApiStyle expected)
+    {
+        var style = ApiErrorResponder.DetectStyle(new PathString(path));
+        Assert.Equal(expected, style);
+    }
+
+    [Fact]
+    public void DetectStyle_RoutesModelsByApiKeyHeader()
+    {
+        var ctxAnthropic = CreateHttpContext();
+        ctxAnthropic.Request.Path = "/v1/models";
+        ctxAnthropic.Request.Headers["x-api-key"] = "local";
+        Assert.Equal(ApiStyle.Anthropic, ApiErrorResponder.DetectStyle(ctxAnthropic.Request));
+
+        var ctxOpenAi = CreateHttpContext();
+        ctxOpenAi.Request.Path = "/v1/models";
+        Assert.Equal(ApiStyle.OpenAi, ApiErrorResponder.DetectStyle(ctxOpenAi.Request));
+    }
+
+    [Fact]
+    public async Task SseWriter_WritesAllChunksInOrder()
+    {
+        var context = CreateHttpContext();
+        context.Response.Body = new MemoryStream();
+        using var cts = new CancellationTokenSource();
+        await using (var writer = new SseWriter(context.Response, cts.Token, chunk => $"data: {chunk}\n\n"))
+        {
+            writer.Report("a");
+            writer.Report("b");
+        }
+
+        context.Response.Body.Position = 0;
+        var body = await new StreamReader(context.Response.Body).ReadToEndAsync();
+        Assert.Equal("data: a\n\ndata: b\n\n", body);
+    }
+
+    [Fact]
+    public void OpenAiContent_ParsesString()
+    {
+        var json = "{\"role\":\"user\",\"content\":\"hello\"}";
+        var msg = JsonSerializer.Deserialize<OpenAiChatMessage>(json)!;
+        var (text, attachments) = OpenAiContentMapper.Flatten(msg.Content);
+        Assert.Equal("hello", text);
+        Assert.Empty(attachments);
+    }
+
+    [Fact]
+    public void OpenAiContent_ParsesParts_TextAndImage()
+    {
+        var json = """
+        {"role":"user","content":[{"type":"text","text":"describe this"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]}
+        """;
+        var msg = JsonSerializer.Deserialize<OpenAiChatMessage>(json)!;
+        var (text, attachments) = OpenAiContentMapper.Flatten(msg.Content);
+        Assert.Equal("describe this", text);
+        var blob = Assert.IsType<AttachmentBlob>(Assert.Single(attachments));
+        Assert.Equal("AAAA", blob.Data);
+        Assert.Equal("image/png", blob.MimeType);
+    }
+
+    [Fact]
+    public void AnthropicMapper_ExtractsSystemAndCacheControl()
+    {
+        var json = """
+        {"model":"claude","system":[{"type":"text","text":"You are helpful","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"hi"}]}
+        """;
+        var req = JsonSerializer.Deserialize<AnthropicMessagesRequest>(json)!;
+        var (chat, cache) = AnthropicMapper.BuildChatRequest(req, "claude");
+        Assert.Single(chat.SystemMessages);
+        Assert.Equal("You are helpful", chat.SystemMessages[0]);
+        Assert.True(cache);
+    }
+
+    [Fact]
+    public void AnthropicMapper_RoundTripsToolUse()
+    {
+        var json = """
+        {"model":"claude","messages":[
+          {"role":"user","content":"weather?"},
+          {"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"get_weather","input":{"city":"Berlin"}}]},
+          {"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"sunny"}]}
+        ]}
+        """;
+        var req = JsonSerializer.Deserialize<AnthropicMessagesRequest>(json)!;
+        var (chat, _) = AnthropicMapper.BuildChatRequest(req, "claude");
+        Assert.Equal(3, chat.Messages.Count);
+        Assert.Equal("assistant", chat.Messages[1].Role);
+        Assert.Single(chat.Messages[1].ToolCalls);
+        Assert.Equal("get_weather", chat.Messages[1].ToolCalls[0].Name);
+        Assert.Equal("tool", chat.Messages[2].Role);
+        Assert.Equal("toolu_1", chat.Messages[2].ToolCallId);
+        Assert.Equal("sunny", chat.Messages[2].Content);
+    }
+
+    [Fact]
+    public void AnthropicMapper_BuildResponse_EmitsToolUseBlocks()
+    {
+        var result = new CopilotChatResult
+        {
+            Model = "claude",
+            Content = "calling tool",
+            ToolCalls = new List<CopilotToolCall>
+            {
+                new() { ToolCallId = "toolu_1", Name = "get_weather", ArgumentsJson = "{\"city\":\"Berlin\"}" }
+            },
+            Usage = new CopilotUsageInfo { InputTokens = 12, OutputTokens = 7 }
+        };
+        var resp = AnthropicMapper.BuildResponse(result, "claude", emitThinking: false);
+        Assert.Equal("tool_use", resp.StopReason);
+        Assert.Contains(resp.Content, b => b.Type == "tool_use" && b.Id == "toolu_1");
+        Assert.Equal(12, resp.Usage.InputTokens);
+        Assert.Equal(7, resp.Usage.OutputTokens);
+    }
+
+    [Fact]
+    public void ByokProviderOptions_IsConfigured_RequiresType()
+    {
+        var empty = new ByokProviderOptions();
+        Assert.False(empty.IsConfigured);
+
+        var configured = new ByokProviderOptions
+        {
+            Type = "openai",
+            BaseUrl = "https://api.example.com/v1",
+            ApiKey = "sk-..."
+        };
+        Assert.True(configured.IsConfigured);
+    }
+
+    [Fact]
+    public void TokenCounter_ResolvesFamilyAppropriateEncoding()
+    {
+        var helloClaude = TokenCounter.Count("hello world", "claude-sonnet-4.5");
+        var helloGpt5 = TokenCounter.Count("hello world", "gpt-5.2-codex");
+        var helloGpt4 = TokenCounter.Count("hello world", "gpt-4-turbo");
+        Assert.True(helloClaude > 0);
+        Assert.True(helloGpt5 > 0);
+        Assert.True(helloGpt4 > 0);
+        // claude/gpt-5 share o200k_base — counts must match for identical input.
+        Assert.Equal(helloClaude, helloGpt5);
+    }
+
+    [Fact]
+    public void AnthropicMapper_EstimateTokens_ReturnsPositiveCount()
+    {
+        var json = """
+        {"model":"claude","messages":[{"role":"user","content":"hello world"}]}
+        """;
+        var req = JsonSerializer.Deserialize<AnthropicCountTokensRequest>(json)!;
+        var n = AnthropicMapper.EstimateTokens(req);
+        Assert.True(n > 0);
+    }
+
+    [Fact]
+    public void CopilotConnection_UsesUriBeforeManagedTransports()
+    {
+        var connection = CopilotRuntimeConfiguration.BuildConnection(new CopilotOptions
+        {
+            CliUrl = "localhost:41000",
+            CliPath = "/ignored/copilot",
+            UseStdio = true,
+            Port = 42000
+        });
+
+        var tcpConnection = Assert.IsType<TcpRuntimeConnection>(connection);
+        Assert.Equal("localhost", tcpConnection.Host);
+        Assert.Equal(41000, tcpConnection.Port);
+    }
+
+    [Fact]
+    public void CopilotConnection_PreservesStdioPathAndArguments()
+    {
+        var connection = CopilotRuntimeConfiguration.BuildConnection(new CopilotOptions
+        {
+            CliPath = "/opt/copilot-runtime",
+            CliArgs = ["--verbose", "--no-color"],
+            UseStdio = true
+        });
+
+        var stdioConnection = Assert.IsType<SpawnedStdioRuntimeConnection>(connection);
+        Assert.Equal("/opt/copilot-runtime", stdioConnection.Path);
+        Assert.Equal(["--verbose", "--no-color"], stdioConnection.Args);
+    }
+
+    [Fact]
+    public void CopilotClientOptions_OmitManagedAuthForExternalRuntime()
+    {
+        var clientOptions = CopilotRuntimeConfiguration.BuildClientOptions(new ProxyOptions
+        {
+            Copilot = new CopilotOptions
+            {
+                CliUrl = "localhost:41000",
+                GithubToken = "token",
+                UseLoggedInUser = true
+            }
+        }, NullLogger.Instance);
+
+        Assert.Null(clientOptions.GitHub.Token);
+        Assert.Null(clientOptions.GitHub.UseLoggedInUser);
+        Assert.IsType<TcpRuntimeConnection>(clientOptions.Runtime);
+        using var client = new CopilotClient(clientOptions);
+    }
+
+    [Theory]
+    [InlineData("~/proxy/home")]
+    [InlineData("~\\proxy\\home")]
+    public void PlatformPath_ExpandsTildeAcrossSlashStyles(string input)
+    {
+        var profile = Path.Combine(Path.GetTempPath(), "profile");
+        var expected = Path.Combine(profile, "proxy", "home");
+        Assert.Equal(expected, PlatformPath.ExpandUserPath(input, profile));
+    }
+
+    [Fact]
+    public void PlatformPath_ExpandsExplicitExecutablePathButPreservesCommandName()
+    {
+        var expected = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "bin", "copilot");
+        Assert.Equal(expected, PlatformPath.ResolveCommandPath("~/bin/copilot"));
+        Assert.Equal("copilot", PlatformPath.ResolveCommandPath("copilot"));
+    }
+
+    [Fact]
+    public void CopilotLogin_UsesWindowsCommandShimFromPath()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"copilot-proxy-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var shim = Path.Combine(directory, "copilot.CMD");
+            File.WriteAllText(shim, string.Empty);
+            var executable = CopilotLogin.ResolveExecutable(null, isWindows: true, pathOverride: directory, pathExtensionsOverride: ".EXE;.CMD");
+            var home = Path.Combine(directory, "home");
+            var startInfo = CopilotLogin.CreateStartInfo(new ProxyOptions
+            {
+                Copilot = new CopilotOptions
+                {
+                    CliPath = executable,
+                    HomeDirectory = home,
+                    Environment = new Dictionary<string, string>
+                    {
+                        ["COPILOT_HOME"] = "C:\\shared\\copilot",
+                        ["COPILOT_PROXY_ACCESS_KEY"] = "access-secret",
+                        ["COPILOT_PROXY_TLS_CERTIFICATE_PASSWORD"] = "certificate-secret"
+                    }
+                }
+            }, isWindows: true);
+
+            Assert.Equal(home, startInfo.Environment["COPILOT_HOME"]);
+            Assert.False(startInfo.Environment.ContainsKey("COPILOT_PROXY_ACCESS_KEY"));
+            Assert.False(startInfo.Environment.ContainsKey("COPILOT_PROXY_TLS_CERTIFICATE_PASSWORD"));
+            Assert.Equal(shim, executable, ignoreCase: true);
+            Assert.Equal(Environment.GetEnvironmentVariable("COMSPEC") ?? "cmd.exe", startInfo.FileName);
+            Assert.Equal("/d", startInfo.ArgumentList[0]);
+            Assert.Equal("/c", startInfo.ArgumentList[1]);
+            Assert.Equal(shim, startInfo.ArgumentList[2], ignoreCase: true);
+            Assert.Equal("login", startInfo.ArgumentList[3]);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void CopilotLogin_LaunchesNativeExecutableDirectly()
+    {
+        var startInfo = CopilotLogin.CreateStartInfo(new ProxyOptions
+        {
+            Copilot = new CopilotOptions
+            {
+                CliPath = "/opt/copilot",
+                HomeDirectory = "/tmp/copilot-proxy-home"
+            }
+        }, isWindows: false);
+
+        Assert.Equal("/opt/copilot", startInfo.FileName);
+        Assert.Equal(["login"], startInfo.ArgumentList);
+
+        var deviceCodeStartInfo = CopilotLogin.CreateStartInfo(new ProxyOptions
+        {
+            Copilot = new CopilotOptions
+            {
+                CliPath = "/opt/copilot",
+                HomeDirectory = "/tmp/copilot-proxy-home",
+                GithubHost = "example.ghe.com"
+            }
+        }, ["--device-code"], isWindows: false);
+        Assert.Equal(["login", "--device-code", "--host", "https://example.ghe.com"], deviceCodeStartInfo.ArgumentList);
+    }
+
+    [Fact]
+    public void CopilotClientOptions_UsesIsolatedSessionHome()
+    {
+        var clientOptions = CopilotRuntimeConfiguration.BuildClientOptions(new ProxyOptions
+        {
+            Copilot = new CopilotOptions { HomeDirectory = "/tmp/copilot-proxy-state" }
+        }, NullLogger.Instance);
+
+        var runtime = Assert.IsAssignableFrom<OwnedRuntimeConnection>(clientOptions.Runtime);
+        Assert.Equal("/tmp/copilot-proxy-state", runtime.BaseDirectory);
+    }
+
+    [Fact]
+    public void CopilotClientOptions_DefaultsToProxyOwnedHome()
+    {
+        var clientOptions = CopilotRuntimeConfiguration.BuildClientOptions(new ProxyOptions(), NullLogger.Instance);
+        var expected = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            ".copilot-proxy",
+            "copilot");
+
+        var runtime = Assert.IsAssignableFrom<OwnedRuntimeConnection>(clientOptions.Runtime);
+        Assert.Equal(expected, runtime.BaseDirectory);
+        Assert.NotEqual(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".copilot"), runtime.BaseDirectory);
+    }
+
+    [Fact]
+    public void CopilotClientOptions_RejectsManagedHostForExternalRuntime()
+    {
+        var exception = Assert.Throws<ArgumentException>(() =>
+            CopilotRuntimeConfiguration.BuildClientOptions(new ProxyOptions
+            {
+                Copilot = new CopilotOptions
+                {
+                    CliUrl = "localhost:41000",
+                    GithubHost = "example.ghe.com"
+                }
+            }, NullLogger.Instance));
+
+        Assert.Contains("external runtime", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void CopilotClientOptions_RejectsHomeOverrideForExternalRuntime()
+    {
+        var exception = Assert.Throws<ArgumentException>(() =>
+            CopilotRuntimeConfiguration.BuildClientOptions(new ProxyOptions
+            {
+                Copilot = new CopilotOptions
+                {
+                    CliUrl = "localhost:41000",
+                    HomeDirectory = "~/private/copilot"
+                }
+            }, NullLogger.Instance));
+
+        Assert.Contains("external runtime", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("https://example.ghe.com/company")]
+    [InlineData("example.ghe.com/company")]
+    public void CopilotGithubHost_RejectsPaths(string host)
+    {
+        Assert.Throws<ArgumentException>(() => CopilotRuntimeConfiguration.NormalizeGithubHost(host));
+    }
+
+    [Fact]
+    public void CopilotLogin_RemovesInheritedProxySecrets()
+    {
+        var accessKey = Environment.GetEnvironmentVariable("COPILOT_PROXY_ACCESS_KEY");
+        var certificatePassword = Environment.GetEnvironmentVariable("COPILOT_PROXY_TLS_CERTIFICATE_PASSWORD");
+        var mixedAccessKey = Environment.GetEnvironmentVariable("Copilot_Proxy_Access_Key");
+        var mixedCertificatePassword = Environment.GetEnvironmentVariable("Copilot_Proxy_Tls_Certificate_Password");
+        try
+        {
+            Environment.SetEnvironmentVariable("COPILOT_PROXY_ACCESS_KEY", "access-secret");
+            Environment.SetEnvironmentVariable("COPILOT_PROXY_TLS_CERTIFICATE_PASSWORD", "certificate-secret");
+            if (!OperatingSystem.IsWindows())
+            {
+                Environment.SetEnvironmentVariable("Copilot_Proxy_Access_Key", "mixed-access-secret");
+                Environment.SetEnvironmentVariable("Copilot_Proxy_Tls_Certificate_Password", "mixed-certificate-secret");
+            }
+
+            var startInfo = CopilotLogin.CreateStartInfo(new ProxyOptions());
+
+            Assert.DoesNotContain(startInfo.Environment.Keys, key =>
+                key.Equals("COPILOT_PROXY_ACCESS_KEY", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(startInfo.Environment.Keys, key =>
+                key.Equals("COPILOT_PROXY_TLS_CERTIFICATE_PASSWORD", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("COPILOT_PROXY_ACCESS_KEY", accessKey);
+            Environment.SetEnvironmentVariable("COPILOT_PROXY_TLS_CERTIFICATE_PASSWORD", certificatePassword);
+            if (!OperatingSystem.IsWindows())
+            {
+                Environment.SetEnvironmentVariable("Copilot_Proxy_Access_Key", mixedAccessKey);
+                Environment.SetEnvironmentVariable("Copilot_Proxy_Tls_Certificate_Password", mixedCertificatePassword);
+            }
+        }
+    }
+
+    [Fact]
+    public void CopilotAutoStart_DisallowsSessionRestartWhenDisabled()
+    {
+        using var client = new CopilotClient(new CopilotClientOptions
+        {
+            Mode = CopilotClientMode.CodingAgent,
+            Runtime = RuntimeConnection.ForTcp("localhost", 41000)
+        });
+
+        CopilotRuntimeConfiguration.EnforceAutoStartPolicy(client, autoStart: true);
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            CopilotRuntimeConfiguration.EnforceAutoStartPolicy(client, autoStart: false));
+        Assert.Contains("StartAsync", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AccessKey_CommandLineOptionBindsFromCliAndEnvironment()
+    {
+        var previous = Environment.GetEnvironmentVariable("COPILOT_PROXY_ACCESS_KEY");
+        try
+        {
+            Environment.SetEnvironmentVariable("COPILOT_PROXY_ACCESS_KEY", "environment-secret");
+            var options = new ProxyCommandLineOptions();
+            var root = new RootCommand();
+            foreach (var option in options.All)
+            {
+                root.Options.Add(option);
+            }
+
+            Assert.Equal("environment-secret", options.Bind(root.Parse([])).AccessKey);
+            Assert.Equal("cli-secret", options.Bind(root.Parse(["--access-key", "cli-secret"])).AccessKey);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("COPILOT_PROXY_ACCESS_KEY", previous);
+        }
+    }
+
+    [Fact]
+    public void ServiceCommand_ExposesAllManagementVerbs()
+    {
+        var root = ProxyCommandLine.CreateRootCommand();
+
+        foreach (var verb in new[] { "install", "uninstall", "start", "stop", "restart", "status", "run", "reauth" })
+        {
+            var result = root.Parse(["service", verb]);
+            Assert.Empty(result.Errors);
+        }
+    }
+
+    [Fact]
+    public void LinuxServiceDefinition_RestartsAndKeepsSecretsInConfigPath()
+    {
+        var launch = new ServiceLaunchCommand("/opt/copilot-proxy/CopilotProxy", [
+            "service", "run", "--config", "/home/user/.copilot-proxy/service/service-options.json"
+        ]);
+
+        var unit = LinuxUserServicePlatform.CreateUnitFile(launch);
+
+        Assert.Contains("Restart=always", unit, StringComparison.Ordinal);
+        Assert.Contains("WantedBy=default.target", unit, StringComparison.Ordinal);
+        Assert.Contains("/opt/copilot-proxy", unit, StringComparison.Ordinal);
+        Assert.Contains("service-options.json", unit, StringComparison.Ordinal);
+        Assert.DoesNotContain("COPILOT_PROXY_ACCESS_KEY", unit, StringComparison.Ordinal);
+        Assert.DoesNotContain("COPILOT_PROXY_TLS_CERTIFICATE_PASSWORD", unit, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MacServiceDefinition_UsesKeepAliveAndProtectedConfigPath()
+    {
+        var launch = new ServiceLaunchCommand("/Applications/CopilotProxy", [
+            "service", "run", "--config", "/Users/test/.copilot-proxy/service/service-options.json"
+        ]);
+
+        var plist = MacUserServicePlatform.CreatePlist(launch);
+        var document = XDocument.Parse(plist);
+        var content = document.ToString(SaveOptions.DisableFormatting);
+
+        Assert.Contains("KeepAlive", content, StringComparison.Ordinal);
+        Assert.Contains("RunAtLoad", content, StringComparison.Ordinal);
+        Assert.Contains("/Applications", content, StringComparison.Ordinal);
+        Assert.Contains("service-options.json", content, StringComparison.Ordinal);
+        Assert.DoesNotContain("access-key", content, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void WindowsServiceDefinition_RestartsTaskOnFailure()
+    {
+        var launch = new ServiceLaunchCommand("C:\\Tools\\CopilotProxy.exe", [
+            "service", "run", "--config", "C:\\Users\\test\\.copilot-proxy\\service\\service-options.json"
+        ], "C:\\Tools");
+
+        var taskXml = WindowsUserServicePlatform.CreateTaskXml(launch);
+        var document = XDocument.Parse(taskXml);
+        var names = document.Descendants().Select(element => element.Name.LocalName).ToArray();
+
+        Assert.Contains("LogonTrigger", names);
+        Assert.Contains("RestartOnFailure", names);
+        Assert.Contains("CopilotProxy.exe", taskXml, StringComparison.Ordinal);
+        Assert.Contains("C:\\Tools", taskXml, StringComparison.Ordinal);
+        Assert.Contains("PT1M", taskXml, StringComparison.Ordinal);
+        Assert.Contains("999", taskXml, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ServiceConfigurationStore_RoundTripsAndProtectsFile()
+    {
+        var directory = Directory.CreateTempSubdirectory("copilot-proxy-service-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "service-options.json");
+            var expected = new ProxyOptions
+            {
+                Host = "127.0.0.1",
+                Port = 11434,
+                AccessKey = "test-access-key",
+                Service = new ProxyServiceOptions { Managed = true },
+                Copilot = new CopilotOptions { GithubHost = "tenant.ghe.com" },
+                GitHubEnterpriseServer = new GitHubEnterpriseServerOptions
+                {
+                    Host = "ghes.example.test",
+                    Token = "ghes-token"
+                }
+            };
+
+
+            await ServiceConfigurationStore.SaveAsync(expected, path, CancellationToken.None);
+            var actual = await ServiceConfigurationStore.LoadAsync(path, CancellationToken.None);
+
+            Assert.Equal(expected.Host, actual.Host);
+            Assert.Equal(expected.AccessKey, actual.AccessKey);
+            Assert.True(actual.Service.Managed);
+            Assert.Equal("tenant.ghe.com", actual.Copilot.GithubHost);
+            Assert.Equal("ghes.example.test", actual.GitHubEnterpriseServer.Host);
+            Assert.Equal("ghes-token", actual.GitHubEnterpriseServer.Token);
+            if (!OperatingSystem.IsWindows())
+            {
+                var mode = File.GetUnixFileMode(path);
+                Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, mode);
+            }
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ReauthenticationScripts_ExplainPromptAndUseProtectedConfig()
+    {
+        var launch = new ServiceLaunchCommand("/opt/CopilotProxy", [
+            "service", "reauth", "--config", "/home/user/.copilot-proxy/service/service-options.json"
+        ]);
+
+        var unix = InteractiveReauthenticationPrompt.CreateUnixScript(launch);
+        var windows = InteractiveReauthenticationPrompt.CreateWindowsScript(launch);
+
+        Assert.Contains("sign-in refresh", unix, StringComparison.Ordinal);
+        Assert.Contains("service-options.json", unix, StringComparison.Ordinal);
+        Assert.DoesNotContain("COPILOT_PROXY_ACCESS_KEY", unix, StringComparison.Ordinal);
+        Assert.Contains("sign-in refresh", windows, StringComparison.Ordinal);
+        Assert.Contains("service-options.json", windows, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Tls_CommandLineOptionsEnableHttpsAndBindPasswordFromEnvironment()
+    {
+        var previous = Environment.GetEnvironmentVariable("COPILOT_PROXY_TLS_CERTIFICATE_PASSWORD");
+        try
+        {
+            Environment.SetEnvironmentVariable("COPILOT_PROXY_TLS_CERTIFICATE_PASSWORD", "environment-password");
+            var options = new ProxyCommandLineOptions();
+            var root = new RootCommand();
+            foreach (var option in options.All)
+            {
+                root.Options.Add(option);
+            }
+
+            var https = options.Bind(root.Parse(["--https"]));
+            Assert.True(https.Tls.Enabled);
+            Assert.Equal("environment-password", https.Tls.CertificatePassword);
+
+            var trust = options.Bind(root.Parse(["--tls-trust"]));
+            Assert.True(trust.Tls.Enabled);
+            Assert.True(trust.Tls.TrustDeveloperCertificate);
+
+            var file = options.Bind(root.Parse(["--tls-certificate-path", "server.pfx"]));
+            Assert.True(file.Tls.Enabled);
+            Assert.Equal("server.pfx", file.Tls.CertificatePath);
+
+            var generated = options.Bind(root.Parse([
+                "--tls-certificate-san", "proxy.example.com",
+                "--tls-certificate-san", "192.168.1.20"
+            ]));
+            Assert.True(generated.Tls.Enabled);
+            Assert.Equal(["proxy.example.com", "192.168.1.20"], generated.Tls.CertificateSubjectAlternativeNames);
+
+            var password = options.Bind(root.Parse([
+                "--tls-certificate-path", "server.pfx",
+                "--tls-certificate-password", "cli-password"
+            ]));
+            Assert.Equal("cli-password", password.Tls.CertificatePassword);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("COPILOT_PROXY_TLS_CERTIFICATE_PASSWORD", previous);
+        }
+    }
+
+    [Fact]
+    public void TlsCertificateProvider_TrustCommandUsesDevCertsAndOmitsSecrets()
+    {
+        var accessKey = Environment.GetEnvironmentVariable("COPILOT_PROXY_ACCESS_KEY");
+        var certificatePassword = Environment.GetEnvironmentVariable("COPILOT_PROXY_TLS_CERTIFICATE_PASSWORD");
+        try
+        {
+            Environment.SetEnvironmentVariable("COPILOT_PROXY_ACCESS_KEY", "access-secret");
+            Environment.SetEnvironmentVariable("COPILOT_PROXY_TLS_CERTIFICATE_PASSWORD", "certificate-secret");
+
+            var startInfo = TlsCertificateProvider.CreateTrustDeveloperCertificateStartInfo();
+
+            Assert.Equal(["dev-certs", "https", "--trust"], startInfo.ArgumentList);
+            Assert.DoesNotContain(startInfo.Environment.Keys, key =>
+                key.Equals("COPILOT_PROXY_ACCESS_KEY", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(startInfo.Environment.Keys, key =>
+                key.Equals("COPILOT_PROXY_TLS_CERTIFICATE_PASSWORD", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("COPILOT_PROXY_ACCESS_KEY", accessKey);
+            Environment.SetEnvironmentVariable("COPILOT_PROXY_TLS_CERTIFICATE_PASSWORD", certificatePassword);
+        }
+    }
+
+    [Theory]
+    [InlineData("127.0.0.1")]
+    [InlineData("::1")]
+    [InlineData("0.0.0.0")]
+    [InlineData("192.168.1.20")]
+    public void TlsCertificateProvider_TrustRejectsNonLocalhostHosts(string host)
+    {
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            TlsCertificateProvider.ValidateDeveloperCertificateTrustOptions(new ProxyOptions
+            {
+                Host = host,
+                Tls = new TlsOptions
+                {
+                    Enabled = true,
+                    TrustDeveloperCertificate = true
+                }
+            }));
+
+        Assert.Contains("localhost", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void TlsCertificateProvider_TrustRejectsCustomCertificateSources()
+    {
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            TlsCertificateProvider.ValidateDeveloperCertificateTrustOptions(new ProxyOptions
+            {
+                Host = "localhost",
+                Tls = new TlsOptions
+                {
+                    Enabled = true,
+                    TrustDeveloperCertificate = true,
+                    CertificatePath = "server.pfx"
+                }
+            }));
+
+        Assert.Contains("cannot be combined", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("127.0.0.1", false, "http://127.0.0.1:11434")]
+    [InlineData("localhost", true, "https://localhost:11434")]
+    [InlineData("::1", true, "https://[::1]:11434")]
+    [InlineData("[::1]", true, "https://[::1]:11434")]
+    public void ProxyHost_BuildsTlsListenerUrl(string host, bool enabled, string expected)
+    {
+        var url = ProxyHost.BuildListenerUrl(new ProxyOptions
+        {
+            Host = host,
+            Port = 11434,
+            Tls = new TlsOptions { Enabled = enabled }
+        });
+
+        Assert.Equal(expected, url);
+    }
+
+    [Fact]
+    public async Task TlsCertificateProvider_TrustCommandPropagatesFailure()
+    {
+        var startInfo = CreateShellStartInfo("exit 7", "exit /b 7");
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            TlsCertificateProvider.RunTrustCommandAsync(startInfo, CancellationToken.None));
+
+        Assert.Contains("exit code 7", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task TlsCertificateProvider_CompletedFailureCannotBeMaskedAsCancellation()
+    {
+        using var process = System.Diagnostics.Process.Start(CreateShellStartInfo("exit 7", "exit /b 7"))!;
+        await process.WaitForExitAsync();
+
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            TlsCertificateProvider.WaitForTrustCommandAsync(process, cancellation.Token));
+
+        Assert.Contains("exit code 7", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task TlsCertificateProvider_TrustCommandCancelsRunningProcess()
+    {
+        var startInfo = CreateShellStartInfo("sleep 30", "ping -n 30 127.0.0.1 > nul");
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            TlsCertificateProvider.RunTrustCommandAsync(startInfo, cancellation.Token));
+    }
+
+    [Fact]
+    public void TlsCertificateProvider_TrustModeRejectsPersistedProxyCertificate()
+    {
+        using var generated = TlsCertificateProvider.CreateSelfSignedCertificate(
+            "localhost",
+            DateTimeOffset.UtcNow);
+
+        Assert.Same(generated, TlsCertificateProvider.SelectDevelopmentCertificate(
+            [generated],
+            "localhost",
+            [],
+            requireStandardDeveloperCertificate: false));
+        Assert.Null(TlsCertificateProvider.SelectDevelopmentCertificate(
+            [generated],
+            "localhost",
+            [],
+            requireStandardDeveloperCertificate: true));
+
+        var resolved = TlsCertificateProvider.DescribeDevelopmentCertificate(
+            generated,
+            hasCustomSubjectAlternativeNames: false);
+        Assert.True(resolved.Generated);
+        Assert.True(resolved.Persisted);
+    }
+
+    [Fact]
+    public void TlsCertificateProvider_GeneratesUsableDevelopmentCertificate()
+    {
+        using var certificate = TlsCertificateProvider.CreateSelfSignedCertificate(
+            "127.0.0.1",
+            DateTimeOffset.Parse("2026-01-01T00:00:00Z"),
+            ["proxy.example.com", "192.168.1.20"]);
+
+        Assert.True(certificate.HasPrivateKey);
+        Assert.Equal("Copilot Proxy", certificate.GetNameInfo(X509NameType.SimpleName, forIssuer: false));
+        Assert.True(certificate.NotBefore < DateTime.UtcNow);
+        Assert.True(certificate.NotAfter > DateTime.UtcNow);
+        Assert.Contains(certificate.Extensions.Cast<X509Extension>(), extension =>
+            extension.Oid?.Value == "1.3.6.1.4.1.311.84.1.1");
+        var subjectAlternativeNames = Assert.IsType<X509SubjectAlternativeNameExtension>(
+            certificate.Extensions["2.5.29.17"]);
+        Assert.Contains("proxy.example.com", subjectAlternativeNames.EnumerateDnsNames());
+        Assert.Contains("192.168.1.20", subjectAlternativeNames.EnumerateIPAddresses().Select(address => address.ToString()));
+    }
+
+    private static System.Diagnostics.ProcessStartInfo CreateShellStartInfo(
+        string unixCommand,
+        string windowsCommand)
+    {
+        var startInfo = new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh",
+            UseShellExecute = false
+        };
+        startInfo.ArgumentList.Add(OperatingSystem.IsWindows() ? "/d" : "-c");
+        if (OperatingSystem.IsWindows())
+        {
+            startInfo.ArgumentList.Add("/c");
+        }
+        startInfo.ArgumentList.Add(OperatingSystem.IsWindows() ? windowsCommand : unixCommand);
+        return startInfo;
+    }
+
+    [Fact]
+    public void TlsCertificateProvider_PromptsForProtectedPfxPassword()
+    {
+        using var source = TlsCertificateProvider.CreateSelfSignedCertificate(
+            "localhost",
+            DateTimeOffset.UtcNow);
+        var directory = Directory.CreateTempSubdirectory("copilot-proxy-tls-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "server.pfx");
+            File.WriteAllBytes(path, source.Export(X509ContentType.Pfx, "pfx-password"));
+            var promptCount = 0;
+
+            var resolved = TlsCertificateProvider.Resolve(new ProxyOptions
+            {
+                Host = "localhost",
+                Tls = new TlsOptions
+                {
+                    Enabled = true,
+                    CertificatePath = path
+                }
+            }, _ =>
+            {
+                promptCount++;
+                return "pfx-password";
+            });
+
+            using var certificate = resolved.Certificate;
+            Assert.True(certificate.HasPrivateKey);
+            Assert.Equal(1, promptCount);
+            Assert.False(resolved.Generated);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void TlsCertificateProvider_LoadsEncryptedPemKeyWithPassword()
+    {
+        using var source = TlsCertificateProvider.CreateSelfSignedCertificate(
+            "localhost",
+            DateTimeOffset.UtcNow);
+        using var privateKey = source.GetRSAPrivateKey();
+        Assert.NotNull(privateKey);
+        var directory = Directory.CreateTempSubdirectory("copilot-proxy-tls-");
+        try
+        {
+            var certificatePath = Path.Combine(directory.FullName, "server.pem");
+            var keyPath = Path.Combine(directory.FullName, "server.key");
+            File.WriteAllText(certificatePath, source.ExportCertificatePem());
+            File.WriteAllText(keyPath, privateKey.ExportEncryptedPkcs8PrivateKeyPem(
+                "pem-password",
+                new PbeParameters(
+                    PbeEncryptionAlgorithm.Aes256Cbc,
+                    HashAlgorithmName.SHA256,
+                    100_000)));
+
+            var resolved = TlsCertificateProvider.Resolve(new ProxyOptions
+            {
+                Host = "localhost",
+                Tls = new TlsOptions
+                {
+                    Enabled = true,
+                    CertificatePath = certificatePath,
+                    CertificateKeyPath = keyPath,
+                    CertificatePassword = "pem-password"
+                }
+            }, _ => throw new Xunit.Sdk.XunitException("A password prompt was not expected."));
+
+            using var certificate = resolved.Certificate;
+            Assert.True(certificate.HasPrivateKey);
+            Assert.Equal(certificatePath, resolved.Source);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("127.0.0.1", true)]
+    [InlineData("::1", true)]
+    [InlineData("[::1]", true)]
+    [InlineData("localhost", true)]
+    [InlineData("0.0.0.0", false)]
+    [InlineData("192.168.1.20", false)]
+    public void ProxyHost_DetectsLoopbackBindings(string host, bool expected)
+    {
+        Assert.Equal(expected, ProxyHost.IsLoopbackHost(host));
+    }
+
+    [Fact]
+    public void CopilotConnection_WrapsWindowsCommandShim()
+    {
+        var connection = CopilotRuntimeConfiguration.BuildConnection(new CopilotOptions
+        {
+            CliPath = "C:\\Tools\\copilot.cmd",
+            CliArgs = ["--verbose"],
+            UseStdio = true
+        }, isWindows: true);
+
+        var stdioConnection = Assert.IsType<SpawnedStdioRuntimeConnection>(connection);
+        Assert.Equal(Environment.GetEnvironmentVariable("COMSPEC") ?? "cmd.exe", stdioConnection.Path);
+        Assert.Equal(["/d", "/c", "C:\\Tools\\copilot.cmd", "--verbose"], stdioConnection.Args);
+    }
+
+    [Fact]
+    public void CopilotConnection_PreservesTcpPortPathAndArguments()
+    {
+        var connection = CopilotRuntimeConfiguration.BuildConnection(new CopilotOptions
+        {
+            CliPath = "/opt/copilot-runtime",
+            CliArgs = ["--no-color"],
+            Port = 42123,
+            UseStdio = false
+        });
+
+        var tcpConnection = Assert.IsType<SpawnedTcpRuntimeConnection>(connection);
+        Assert.Equal(42123, tcpConnection.Port);
+        Assert.Equal("/opt/copilot-runtime", tcpConnection.Path);
+        Assert.Equal(["--no-color"], tcpConnection.Args);
+    }
+
+    [Fact]
+    public void CopilotClientOptions_PreserveRuntimeSettings()
+    {
+        var clientOptions = CopilotRuntimeConfiguration.BuildClientOptions(new ProxyOptions
+        {
+            Copilot = new CopilotOptions
+            {
+                Cwd = "/workspace/project",
+                GithubToken = "token",
+                UseLoggedInUser = false,
+                Environment = new Dictionary<string, string>
+                {
+                    ["COPILOT_TEST"] = "enabled",
+                    ["COPILOT_HOME"] = "/shared/copilot"
+                },
+                LogLevel = "debug",
+                UseStdio = true
+            }
+        }, NullLogger.Instance);
+
+        var runtime = Assert.IsType<SpawnedStdioRuntimeConnection>(clientOptions.Runtime);
+        Assert.Equal("/workspace/project", runtime.WorkingDirectory);
+        Assert.Equal("token", clientOptions.GitHub.Token);
+        Assert.False(clientOptions.GitHub.UseLoggedInUser);
+        Assert.NotNull(runtime.Environment);
+        Assert.Equal("enabled", runtime.Environment["COPILOT_TEST"]);
+        Assert.False(runtime.Environment.ContainsKey("COPILOT_HOME"));
+        Assert.Equal(System.Environment.GetEnvironmentVariable("PATH"), runtime.Environment["PATH"]);
+        Assert.Equal("debug", clientOptions.Observability.LogLevel?.Value);
+        Assert.Same(NullLogger.Instance, clientOptions.Observability.Logger);
+    }
+
+    [Fact]
+    public void CopilotEnvironment_RemovesInheritedCopilotHome()
+    {
+        var environment = CopilotRuntimeConfiguration.BuildEnvironment(
+            new CopilotOptions { Environment = new Dictionary<string, string> { ["CUSTOM"] = "value" } },
+            new Dictionary<string, string>
+            {
+                ["COPILOT_HOME"] = "/shared/copilot",
+                ["COPILOT_PROXY_ACCESS_KEY"] = "inherited-access-secret",
+                ["COPILOT_PROXY_TLS_CERTIFICATE_PASSWORD"] = "inherited-certificate-secret",
+                ["PATH"] = "/tools"
+            });
+
+        Assert.NotNull(environment);
+        Assert.False(environment.ContainsKey("COPILOT_HOME"));
+        Assert.False(environment.ContainsKey("COPILOT_PROXY_ACCESS_KEY"));
+        Assert.False(environment.ContainsKey("COPILOT_PROXY_TLS_CERTIFICATE_PASSWORD"));
+        Assert.Equal("/tools", environment["PATH"]);
+        Assert.Equal("value", environment["CUSTOM"]);
+    }
+
+    [Fact]
+    public void CopilotClientOptions_InheritsEnvironmentWithoutOverrides()
+    {
+        var clientOptions = CopilotRuntimeConfiguration.BuildClientOptions(new ProxyOptions(), NullLogger.Instance);
+
+        var runtime = Assert.IsType<SpawnedTcpRuntimeConnection>(clientOptions.Runtime);
+        Assert.NotNull(runtime.Environment);
+        Assert.False(runtime.Environment.ContainsKey("COPILOT_HOME"));
+        Assert.False(runtime.Environment.ContainsKey("COPILOT_PROXY_ACCESS_KEY"));
+        Assert.False(runtime.Environment.ContainsKey("COPILOT_PROXY_TLS_CERTIFICATE_PASSWORD"));
+        Assert.Equal(Environment.GetEnvironmentVariable("PATH"), runtime.Environment["PATH"]);
+    }
+
+    [Theory]
+    [InlineData("example.ghe.com", "example.ghe.com")]
+    [InlineData("https://example.ghe.com", "example.ghe.com")]
+    [InlineData("https://example.ghe.com:8443", "example.ghe.com:8443")]
+    public void CopilotClientOptions_SelectsEnterpriseGithubHost(string input, string expected)
+    {
+        var clientOptions = CopilotRuntimeConfiguration.BuildClientOptions(new ProxyOptions
+        {
+            Copilot = new CopilotOptions
+            {
+                GithubHost = input,
+                Environment = new Dictionary<string, string> { ["EXISTING"] = "preserved" }
+            }
+        }, NullLogger.Instance);
+
+        var runtime = Assert.IsType<SpawnedTcpRuntimeConnection>(clientOptions.Runtime);
+        Assert.NotNull(runtime.Environment);
+        Assert.Equal(expected, runtime.Environment["COPILOT_GH_HOST"]);
+        Assert.Equal("preserved", runtime.Environment["EXISTING"]);
+    }
+
+    [Fact]
+    public void CopilotClientOptions_ConfiguresGitHubEnterpriseServerProvider()
+    {
+        var clientOptions = CopilotRuntimeConfiguration.BuildClientOptions(new ProxyOptions
+        {
+            GitHubEnterpriseServer = new GitHubEnterpriseServerOptions
+            {
+                Host = "https://ghes.example.test/",
+                Token = "ghes-token"
+            }
+        }, NullLogger.Instance);
+
+        var runtime = Assert.IsType<SpawnedTcpRuntimeConnection>(clientOptions.Runtime);
+        Assert.NotNull(runtime.Environment);
+        Assert.Equal("https://ghes.example.test", runtime.Environment["COPILOT_PROVIDER_GHES_HOST"]);
+        Assert.Equal("ghes-token", runtime.Environment["COPILOT_PROVIDER_GHES_TOKEN"]);
+        Assert.Equal("true", runtime.Environment["COPILOT_OFFLINE"]);
+        Assert.Null(clientOptions.GitHub.Token);
+        Assert.False(clientOptions.GitHub.UseLoggedInUser);
+    }
+
+    [Fact]
+    public void CopilotClientOptions_RejectsIncompleteGitHubEnterpriseServerConfiguration()
+    {
+        var exception = Assert.Throws<ArgumentException>(() =>
+            CopilotRuntimeConfiguration.BuildClientOptions(new ProxyOptions
+            {
+                GitHubEnterpriseServer = new GitHubEnterpriseServerOptions
+                {
+                    Host = "ghes.example.test"
+                }
+            }, NullLogger.Instance));
+
+        Assert.Contains("requires both", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void CopilotClientOptions_RejectsGhesProviderEnvironmentOverrides()
+    {
+        var exception = Assert.Throws<ArgumentException>(() =>
+            CopilotRuntimeConfiguration.BuildClientOptions(new ProxyOptions
+            {
+                Copilot = new CopilotOptions
+                {
+                    Environment = new Dictionary<string, string>
+                    {
+                        ["COPILOT_PROVIDER_GHES_HOST"] = "ghes.example.test"
+                    }
+                }
+            }, NullLogger.Instance));
+
+        Assert.Contains("--copilot-ghes-host", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CopilotClientOptions_RejectsMixedCloudAndGitHubEnterpriseServerAuthentication()
+    {
+        var exception = Assert.Throws<ArgumentException>(() =>
+            CopilotRuntimeConfiguration.BuildClientOptions(new ProxyOptions
+            {
+                Copilot = new CopilotOptions { GithubHost = "tenant.ghe.com" },
+                GitHubEnterpriseServer = new GitHubEnterpriseServerOptions
+                {
+                    Host = "ghes.example.test",
+                    Token = "ghes-token"
+                }
+            }, NullLogger.Instance));
+
+        Assert.Contains("cannot be combined", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task CopilotLogin_RejectsInteractiveLoginForGitHubEnterpriseServer()
+    {
+        var exitCode = await CopilotLogin.RunAsync(new ProxyOptions
+        {
+            Copilot = new CopilotOptions { CliPath = "/definitely/not/a/copilot/executable" },
+            GitHubEnterpriseServer = new GitHubEnterpriseServerOptions
+            {
+                Host = "ghes.example.test",
+                Token = "ghes-token"
+            }
+        }, [], CancellationToken.None);
+
+        Assert.Equal(1, exitCode);
+    }
+
+    [Fact]
+    public void ProxyCommandLine_BindsGitHubEnterpriseServerEnvironment()
+    {
+        var host = Environment.GetEnvironmentVariable("COPILOT_PROVIDER_GHES_HOST");
+        var token = Environment.GetEnvironmentVariable("COPILOT_PROVIDER_GHES_TOKEN");
+        try
+        {
+            Environment.SetEnvironmentVariable("COPILOT_PROVIDER_GHES_HOST", "ghes.example.test");
+            Environment.SetEnvironmentVariable("COPILOT_PROVIDER_GHES_TOKEN", "ghes-token");
+            var commandLine = new ProxyCommandLineOptions();
+            var root = new RootCommand();
+            foreach (var option in commandLine.All)
+            {
+                root.Options.Add(option);
+            }
+
+            var options = commandLine.Bind(root.Parse([]));
+
+            Assert.Equal("ghes.example.test", options.GitHubEnterpriseServer.Host);
+            Assert.Equal("ghes-token", options.GitHubEnterpriseServer.Token);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("COPILOT_PROVIDER_GHES_HOST", host);
+            Environment.SetEnvironmentVariable("COPILOT_PROVIDER_GHES_TOKEN", token);
+        }
+    }
+
+    [Fact]
+    public void BackgroundAuthenticationMonitor_ProbesGitHubEnterpriseServerWithoutOauthLogin()
+    {
+        Assert.True(BackgroundAuthenticationMonitor.ShouldMonitor(new ProxyOptions
+        {
+            Service = new ProxyServiceOptions { Managed = true },
+            GitHubEnterpriseServer = new GitHubEnterpriseServerOptions
+            {
+                Host = "ghes.example.test",
+                Token = "ghes-token"
+            }
+        }));
+    }
+
+    [Theory]
+    [InlineData("gpt-5.2-codex", 2)]
+    [InlineData("claude-sonnet-4.5", 2)]
+    [InlineData("gpt-4-turbo", 2)]
+    public void TokenCounter_PreservesKnownBoundaries(string model, int expected)
+    {
+        Assert.Equal(0, TokenCounter.Count(string.Empty, model));
+        Assert.Equal(1, TokenCounter.Count("a", model));
+        Assert.Equal(expected, TokenCounter.Count("hello world", model));
+    }
+
+    [Theory]
+    [InlineData("file:///C:/Users/example/image.png", "C:\\Users\\example\\image.png")]
+    [InlineData("file://localhost/C:/Users/example/image.png", "C:\\Users\\example\\image.png")]
+    [InlineData("file://server/share/image.png", "\\\\server\\share\\image.png")]
+    public void LocalFilePath_ConvertsWindowsFileUris(string uri, string expected)
+    {
+        Assert.Equal(expected, LocalFilePath.FromUri(uri, isWindows: true));
+    }
+
+    [Fact]
+    public void LocalFilePath_PreservesUnixFileUris()
+    {
+        Assert.Equal("/home/example/image.png", LocalFilePath.FromUri("file:///home/example/image.png", isWindows: false));
+    }
+
+    [Fact]
+    public void OpenAiContent_RejectsMalformedFileUri()
+    {
+        var ex = Assert.Throws<ApiException>(() => OpenAiContentMapper.ConvertImageUrl("file://[invalid"));
+        Assert.Equal(400, ex.StatusCode);
+        Assert.Equal("invalid_request_error", ex.Code);
+    }
+
+    [Fact]
+    public void AnthropicMapper_RejectsMalformedFileUri()
+    {
+        var json = """
+        {"model":"claude","messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"file://[invalid"}}]}]}
+        """;
+        var req = JsonSerializer.Deserialize<AnthropicMessagesRequest>(json)!;
+
+        var ex = Assert.Throws<ApiException>(() => AnthropicMapper.BuildChatRequest(req, "claude"));
+        Assert.Equal(400, ex.StatusCode);
+        Assert.Equal("invalid_request_error", ex.Code);
+    }
+
+    private sealed class FakeBackend : ICopilotBackend
+    {
+        public string? DefaultModel { get; set; }
+        public List<Model> Models { get; } = new();
+
+        public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task StopAsync() => Task.CompletedTask;
+        public Task<CopilotAuthenticationStatus> GetAuthenticationStatusAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(new CopilotAuthenticationStatus(true, "github.com", "test", "authenticated"));
+        public Task<IReadOnlyList<Model>> ListModelsAsync(CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<Model>>(Models);
+
+        public Task<CopilotChatResult> ChatAsync(
+            CopilotChatRequest request,
+            IProgress<string>? textStream,
+            IProgress<CopilotToolCallDelta>? toolDeltaStream,
+            IProgress<string>? reasoningStream,
+            CancellationToken cancellationToken)
+            => Task.FromResult(new CopilotChatResult { Model = request.Model ?? "fake", Content = string.Empty });
+    }
+
+    private static DefaultHttpContext CreateHttpContext()
+    {
+        var services = new ServiceCollection()
+            .AddLogging()
+            .Configure<JsonOptions>(_ => { })
+            .BuildServiceProvider();
+        return new DefaultHttpContext
+        {
+            RequestServices = services
+        };
+    }
+}
