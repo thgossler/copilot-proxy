@@ -25,7 +25,7 @@ jobs:
       version: ${{ steps.version.outputs.value }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Validate tag version
         id: version
@@ -39,7 +39,7 @@ jobs:
           echo "value=$version" >> "$GITHUB_OUTPUT"
 
       - name: Set up .NET
-        uses: actions/setup-dotnet@v5
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 11.0.x
 
@@ -77,10 +77,10 @@ jobs:
       HAS_APPLE_NOTARIZATION: ${{ secrets['APPLE_CERTIFICATE_P12_BASE64'] != '' && secrets['APPLE_CERTIFICATE_PASSWORD'] != '' && secrets['APPLE_SIGNING_IDENTITY'] != '' && secrets['APPLE_ID'] != '' && secrets['APPLE_TEAM_ID'] != '' && secrets['APPLE_APP_PASSWORD'] != '' }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up .NET
-        uses: actions/setup-dotnet@v5
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 11.0.x
 
@@ -175,7 +175,7 @@ jobs:
           tar -C "publish/${{ matrix.rid }}" -czf "$archive" .
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ startsWith(matrix.rid, 'win-') && format('unsigned-{0}', matrix.rid) || matrix.rid }}
           path: |
@@ -202,7 +202,7 @@ jobs:
       HAS_WINDOWS_SIGNING: ${{ secrets['AZURE_CLIENT_ID'] != '' && secrets['AZURE_TENANT_ID'] != '' && secrets['AZURE_SUBSCRIPTION_ID'] != '' && vars['AZURE_CODESIGNING_ENDPOINT'] != '' && vars['AZURE_CODESIGNING_ACCOUNT'] != '' && vars['AZURE_CODESIGNING_PROFILE'] != '' }}
     steps:
       - name: Download unsigned Windows archive
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: unsigned-${{ matrix.rid }}
           path: package
@@ -219,7 +219,7 @@ jobs:
       - name: Azure login for Artifact Signing
         if: env.HAS_WINDOWS_SIGNING == 'true'
         id: azure-login
-        uses: azure/login@v2
+        uses: azure/login@v3
         with:
           client-id: ${{ secrets['AZURE_CLIENT_ID'] }}
           tenant-id: ${{ secrets['AZURE_TENANT_ID'] }}
@@ -259,7 +259,7 @@ jobs:
           Compress-Archive -Path "publish/${{ matrix.rid }}/*" -DestinationPath $archive -Force
 
       - name: Upload final Windows artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.rid }}
           path: copilot-proxy-${{ needs.validate.outputs.version }}-${{ matrix.rid }}.zip
@@ -273,21 +273,21 @@ jobs:
       contents: write
     steps:
       - name: Download final Windows artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: win-*
           path: release
           merge-multiple: true
 
       - name: Download macOS artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: osx-*
           path: release
           merge-multiple: true
 
       - name: Download Linux artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: linux-*
           path: release
