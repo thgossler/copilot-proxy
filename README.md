@@ -526,4 +526,4 @@ This project is licensed under the [MIT License](LICENSE).
 [issues-shield]: https://img.shields.io/github/issues/thgossler/copilot-proxy.svg
 [issues-url]: https://github.com/thgossler/copilot-proxy/issues
 [license-shield]: https://img.shields.io/github/license/thgossler/copilot-proxy.svg
-[license-url]: https://github.com/thgossler/copilot-proxy/blob/main/LICENSE
+[license-url]: https://github.com/thgossler/copilot-proxy/blob/master/LICENSE
