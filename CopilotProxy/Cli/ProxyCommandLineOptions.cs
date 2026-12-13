@@ -132,6 +132,12 @@ internal sealed class ProxyCommandLineOptions
         DefaultValueFactory = _ => true
     };
 
+    public Option<bool> NativeHistory { get; } = new("copilot-native-history", ["--copilot-native-history"])
+    {
+        Description = "Replay conversation history as native Copilot session turns instead of a flattened transcript.",
+        DefaultValueFactory = _ => true
+    };
+
     public Option<string?> Cwd { get; } = new("copilot-cwd", ["--copilot-cwd"])
     {
         Description = "Working directory for the Copilot CLI process."
@@ -246,7 +252,7 @@ internal sealed class ProxyCommandLineOptions
         TlsCertificateStore, TlsCertificateStoreLocation,
         LogLevel,
         CliPath, CliArgs, CliUrl, CopilotPort,
-        UseStdio, AutoStart, AutoRestart, Cwd, HomeDirectory,
+        UseStdio, AutoStart, AutoRestart, NativeHistory, Cwd, HomeDirectory,
         CopilotLogLevel, GithubHost, GithubToken, UseLoggedInUser,
         GhesHost, GhesToken, Environment,
         AzureEndpoint, AzureApiKey, AzureApiVersion, AzureDeployments,
@@ -295,6 +301,7 @@ internal sealed class ProxyCommandLineOptions
                 UseStdio = parseResult.GetValue(UseStdio),
                 AutoStart = parseResult.GetValue(AutoStart),
                 AutoRestart = parseResult.GetValue(AutoRestart),
+                NativeHistory = parseResult.GetValue(NativeHistory),
                 Cwd = parseResult.GetValue(Cwd),
                 HomeDirectory = parseResult.GetValue(HomeDirectory),
                 LogLevel = parseResult.GetValue(CopilotLogLevel),

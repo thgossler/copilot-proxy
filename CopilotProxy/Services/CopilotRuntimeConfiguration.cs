@@ -357,6 +357,8 @@ internal static class CopilotRuntimeConfiguration
                 }
             }
             properties["skip_permission"] = true;
+            // Client tools such as apply_patch or bash share names with Copilot built-ins and must take precedence.
+            properties["is_override"] = true;
             _additionalProperties = properties;
         }
 

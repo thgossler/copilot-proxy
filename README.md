@@ -51,6 +51,32 @@ The proxy is stateless, loopback-first, and does not execute client tools. Proxy
 sessions use a private Copilot data directory so they do not appear in the
 regular GitHub Copilot CLI or VS Code chat history.
 
+### Stateless by design
+
+Every API request runs in its own short-lived Copilot SDK session. The proxy
+imports the client's conversation as native session history, makes exactly one
+model call, and then deletes the session. This has several advantages:
+
+- **The client owns the conversation.** Context compaction, edited or retried
+  history, branching, and switching models or tools between requests just work,
+  because nothing on the server can drift out of sync.
+- **Nothing is retained.** Conversation content does not outlive the request,
+  which keeps the privacy and cleanup guarantees simple and verifiable.
+- **Requests are isolated.** Concurrent requests, parallel agents, and
+  sub-agents cannot interfere with each other, and there is no session affinity
+  to manage.
+- **Restarts are safe.** After a proxy or runtime restart, an expired login, or
+  a disconnected client, there is no long-lived session state to recover or
+  reconcile; the next request simply starts fresh.
+- **Native quality without state.** Prior turns, tool calls, tool results, and
+  images are replayed as real conversation history, not as a flattened
+  transcript, and provider prompt caching still applies across requests.
+
+The trade-off is a small local overhead per request for creating the session
+and importing the history. A stateful alternative for very long agent sessions
+is described in the [Parking Lot](docs/parking-lot.md) in case that overhead
+turns out to matter in practice.
+
 ## Features
 
 - Official Microsoft Copilot SDK v2 runtime, with no reverse-engineered Copilot
@@ -60,7 +86,10 @@ regular GitHub Copilot CLI or VS Code chat history.
 - Anthropic-compatible Messages API, thinking blocks, tool use, token counting,
   and streaming
 - Vision inputs, system prompts, reasoning effort, usage information, response
-  schemas, and best-effort output length/stop guidance
+  schemas, native output limits, and stop sequences
+- Native multi-turn replay: client conversations, tool requests, and tool
+  results are imported as Copilot session history, and the client's system
+  prompt replaces Copilot's agent prompt
 - External client-tool handoff: tool declarations are exposed to the model, but
   the proxy never executes client-owned tools
 - GitHub.com and GitHub Enterprise Cloud authentication, including custom

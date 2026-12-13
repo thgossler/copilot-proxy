@@ -37,6 +37,7 @@ public static class AnthropicEndpoints
 
             var resolvedModel = localModel.Id ?? localModel.Name ?? request.Model ?? "unknown";
             var (chatRequest, cacheControlSeen) = AnthropicMapper.BuildChatRequest(request, resolvedModel);
+            ModelRequestNormalizer.Apply(chatRequest, localModel);
             chatRequest.RequestHeaders = RequestHeaderForwarder.Extract(context.Request.Headers);
 
             if (cacheControlSeen)
@@ -51,7 +52,7 @@ public static class AnthropicEndpoints
             }
 
             var result = await backend.ChatAsync(chatRequest, null, null, null, ct);
-            var response = AnthropicMapper.BuildResponse(result, resolvedModel, emitThinking: request.Thinking?.Type == "enabled");
+            var response = AnthropicMapper.BuildResponse(result, resolvedModel, emitThinking: AnthropicMapper.EmitsThinking(request.Thinking));
             context.Response.ContentType = "application/json";
             await context.Response.WriteAsJsonAsync(response, ct);
         });
@@ -98,7 +99,7 @@ public static class AnthropicEndpoints
 
         var messageId = $"msg_{Guid.NewGuid():N}";
         var modelLabel = chatRequest.Model ?? "unknown";
-        var emitThinking = originalRequest.Thinking?.Type == "enabled";
+        var emitThinking = AnthropicMapper.EmitsThinking(originalRequest.Thinking);
 
         await using var sse = new AnthropicSseWriter(context.Response, ct);
 
@@ -150,7 +151,7 @@ public static class AnthropicEndpoints
         var textProgress = new SyncProgress<string>(chunk =>
         {
             if (string.IsNullOrEmpty(chunk)) return;
-            if (textBlockIndex < 0)
+            if (textBlockIndex < 0 || closedBlockIndexes.Contains(textBlockIndex))
             {
                 textBlockIndex = nextBlockIndex++;
                 ActivateBlock(textBlockIndex);
@@ -175,7 +176,7 @@ public static class AnthropicEndpoints
             reasoningProgress = new SyncProgress<string>(chunk =>
             {
                 if (string.IsNullOrEmpty(chunk)) return;
-                if (reasoningBlockIndex < 0)
+                if (reasoningBlockIndex < 0 || closedBlockIndexes.Contains(reasoningBlockIndex))
                 {
                     reasoningBlockIndex = nextBlockIndex++;
                     ActivateBlock(reasoningBlockIndex);
@@ -271,15 +272,22 @@ public static class AnthropicEndpoints
         }
 
         CloseBlock(activeBlockIndex);
-        var stopReason = result.ToolCalls.Count > 0 ? "tool_use" : "end_turn";
+        var stopReason = AnthropicMapper.MapStopReason(result.StopReason, result.StopSequence, result.ToolCalls.Count > 0);
+        var anthropicUsage = AnthropicMapper.MapUsage(usage);
         sse.Send("message_delta", new
         {
             type = "message_delta",
-            delta = new { stop_reason = stopReason, stop_sequence = (string?)null },
+            delta = new
+            {
+                stop_reason = stopReason,
+                stop_sequence = stopReason == "stop_sequence" ? result.StopSequence : null
+            },
             usage = new
             {
-                input_tokens = usage?.InputTokens ?? 0,
-                output_tokens = usage?.OutputTokens ?? 0
+                input_tokens = anthropicUsage.InputTokens,
+                output_tokens = anthropicUsage.OutputTokens,
+                cache_read_input_tokens = anthropicUsage.CacheReadInputTokens,
+                cache_creation_input_tokens = anthropicUsage.CacheCreationInputTokens
             }
         });
         sse.Send("message_stop", new { type = "message_stop" });

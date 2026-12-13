@@ -48,6 +48,7 @@ public sealed class CopilotOptions
     public bool UseStdio { get; set; }
     public bool AutoStart { get; set; } = true;
     public bool AutoRestart { get; set; } = true;
+    public bool NativeHistory { get; set; } = true;
     public string? Cwd { get; set; }
     public string? HomeDirectory { get; set; }
     public string? LogLevel { get; set; }

@@ -42,6 +42,7 @@ public sealed class CopilotChatRequest
     public string? WorkingDirectory { get; set; }
     public TimeSpan? Timeout { get; set; }
     public string? ReasoningEffort { get; set; }
+    public bool? AllowParallelToolCalls { get; set; }
     public Dictionary<string, string> RequestHeaders { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
@@ -50,7 +51,10 @@ public sealed class ChatMessage
     public string Role { get; set; } = "user";
     public string Content { get; set; } = string.Empty;
     public string? ToolCallId { get; set; }
+    public bool IsError { get; set; }
     public List<CopilotToolCall> ToolCalls { get; set; } = new();
+    /// <summary>Attachments that belong to this message; also aggregated in <see cref="CopilotChatRequest.Attachments"/>.</summary>
+    public List<Attachment> Attachments { get; set; } = new();
 }
 
 /// <summary>
@@ -70,7 +74,9 @@ public sealed class CopilotChatResult
     public string? ReasoningId { get; set; }
     public List<CopilotToolCall> ToolCalls { get; set; } = new();
     public CopilotUsageInfo? Usage { get; set; }
+    /// <summary>One of "stop", "tool_calls", "length", or "content_filter".</summary>
     public string StopReason { get; set; } = "stop";
+    public string? StopSequence { get; set; }
 }
 
 public sealed class CopilotToolCall

@@ -86,6 +86,7 @@ public static class OpenAiEndpoints
             }
 
             var chatRequest = BuildChatRequest(request, localModel);
+            ModelRequestNormalizer.Apply(chatRequest, localModel);
             chatRequest.RequestHeaders = RequestHeaderForwarder.Extract(context.Request.Headers);
 
             if (request.Stream)
@@ -129,6 +130,7 @@ public static class OpenAiEndpoints
                     MaxTokens = request.MaxTokens
                 }
             };
+            ModelRequestNormalizer.Apply(chatRequest, localModel);
 
             if (request.Stream)
             {
@@ -159,7 +161,7 @@ public static class OpenAiEndpoints
                     @object = "text_completion",
                     created,
                     model = result.Model,
-                    choices = new[] { new { index = 0, text = string.Empty, finish_reason = "stop" } },
+                    choices = new[] { new { index = 0, text = string.Empty, finish_reason = ToFinishReason(result.StopReason) } },
                     usage = ToOpenAiUsage(result.Usage)
                 }));
                 writer.Report("data: [DONE]\n\n");
@@ -174,7 +176,7 @@ public static class OpenAiEndpoints
                 Model = nonStreamResult.Model,
                 Choices = new List<OpenAiCompletionChoice>
                 {
-                    new() { Index = 0, Text = nonStreamResult.Content, FinishReason = "stop" }
+                    new() { Index = 0, Text = nonStreamResult.Content, FinishReason = ToFinishReason(nonStreamResult.StopReason) }
                 },
                 Usage = ToOpenAiUsage(nonStreamResult.Usage)
             };
@@ -225,9 +227,10 @@ public static class OpenAiEndpoints
 
         foreach (var msg in request.Messages)
         {
-            if (string.Equals(msg.Role, "system", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(msg.Role, "system", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(msg.Role, "developer", StringComparison.OrdinalIgnoreCase))
             {
-                var (text, _) = OpenAiContentMapper.Flatten(msg.Content);
+                var text = OpenAiContentMapper.FlattenText(msg.Content);
                 if (!string.IsNullOrWhiteSpace(text))
                 {
                     systemMessages.Add(text);
@@ -235,14 +238,15 @@ public static class OpenAiEndpoints
                 continue;
             }
 
-            var (content, msgAttachments) = OpenAiContentMapper.Flatten(msg.Content);
-            attachments.AddRange(msgAttachments);
+            var messageAttachments = new List<Attachment>();
+            var content = OpenAiContentMapper.Flatten(msg.Content, attachments, messageAttachments);
 
             messages.Add(new ChatMessage
             {
                 Role = msg.Role,
                 Content = content,
                 ToolCallId = msg.ToolCallId,
+                Attachments = messageAttachments,
                 ToolCalls = msg.ToolCalls?.Select(tc => new CopilotToolCall
                 {
                     ToolCallId = tc.Id,
@@ -282,7 +286,8 @@ public static class OpenAiEndpoints
                 Stop = stop,
                 Seed = request.Seed
             },
-            ReasoningEffort = request.ReasoningEffort
+            ReasoningEffort = request.ReasoningEffort,
+            AllowParallelToolCalls = request.ParallelToolCalls == false ? false : null
         };
     }
 
@@ -290,9 +295,11 @@ public static class OpenAiEndpoints
     {
         var result = await backend.ChatAsync(chatRequest, null, null, null, ct);
         var toolCalls = ToOpenAiToolCalls(result.ToolCalls);
+        var content = string.IsNullOrEmpty(result.Content) ? null : result.Content;
         if (toolCalls.Count == 0 && TryExtractToolCalls(result.Content, out var parsed))
         {
             toolCalls = parsed;
+            content = null;
         }
 
         var hasToolCalls = toolCalls.Count > 0;
@@ -309,10 +316,11 @@ public static class OpenAiEndpoints
                     Message = new OpenAiAssistantMessage
                     {
                         Role = "assistant",
-                        Content = hasToolCalls ? null : result.Content,
+                        Content = hasToolCalls ? content : result.Content,
+                        ReasoningContent = result.ReasoningContent,
                         ToolCalls = hasToolCalls ? toolCalls : null
                     },
-                    FinishReason = hasToolCalls ? "tool_calls" : "stop"
+                    FinishReason = hasToolCalls && result.StopReason != "length" ? "tool_calls" : ToFinishReason(result.StopReason)
                 }
             },
             Usage = ToOpenAiUsage(result.Usage)
@@ -416,8 +424,23 @@ public static class OpenAiEndpoints
             }));
         });
         var toolProgress = new SyncProgress<CopilotToolCallDelta>(reportToolDelta);
+        var reasoningProgress = new SyncProgress<string>(chunk =>
+        {
+            var role = wroteRole ? null : "assistant";
+            wroteRole = true;
+            writer.Report(SseWriter.ToSseJson(new OpenAiChatStreamChunk
+            {
+                Id = id,
+                Created = created,
+                Model = chatRequest.Model ?? "unknown",
+                Choices = new List<OpenAiChatStreamChoice>
+                {
+                    new() { Index = 0, Delta = new OpenAiChatDelta { Role = role, ReasoningContent = chunk } }
+                }
+            }));
+        });
 
-        var streamResult = await backend.ChatAsync(chatRequest, textProgress, toolProgress, null, ct);
+        var streamResult = await backend.ChatAsync(chatRequest, textProgress, toolProgress, reasoningProgress, ct);
         foreach (var call in streamResult.ToolCalls)
         {
             var emitted = pendingToolArgs.TryGetValue(call.ToolCallId, out var builder)
@@ -440,7 +463,7 @@ public static class OpenAiEndpoints
         }
 
         var hasToolCalls = streamResult.ToolCalls.Count > 0;
-        var finishReason = hasToolCalls ? "tool_calls" : "stop";
+        var finishReason = hasToolCalls && streamResult.StopReason != "length" ? "tool_calls" : ToFinishReason(streamResult.StopReason);
 
         var finalChunk = new OpenAiChatStreamChunk
         {
@@ -469,9 +492,19 @@ public static class OpenAiEndpoints
         {
             PromptTokens = usage.InputTokens,
             CompletionTokens = usage.OutputTokens,
-            TotalTokens = usage.TotalTokens
+            TotalTokens = usage.TotalTokens,
+            PromptTokensDetails = new OpenAiPromptTokensDetails { CachedTokens = usage.CacheReadTokens },
+            CompletionTokensDetails = new OpenAiCompletionTokensDetails { ReasoningTokens = usage.ReasoningTokens }
         };
     }
+
+    private static string ToFinishReason(string stopReason) => stopReason switch
+    {
+        "length" => "length",
+        "content_filter" => "content_filter",
+        "tool_calls" => "tool_calls",
+        _ => "stop"
+    };
 
     private static List<OpenAiToolCall> ToOpenAiToolCalls(List<CopilotToolCall> toolCalls)
     {

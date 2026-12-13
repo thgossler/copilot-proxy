@@ -303,7 +303,8 @@ public class ProxyApiIntegrationTests
 
         var req = Assert.Single(captured);
         Assert.Single(req.Attachments);
-        Assert.Equal("what is in this?", req.Messages[0].Content);
+        Assert.Same(req.Attachments[0], Assert.Single(req.Messages[0].Attachments));
+        Assert.Equal("what is in this?\n[attachment #1: attachment-1.png]", req.Messages[0].Content);
     }
 
     [Fact]
@@ -628,7 +629,8 @@ public class ProxyApiIntegrationTests
         response.EnsureSuccessStatusCode();
         Assert.NotNull(captured);
         Assert.Equal("reasoning-model-1", captured.Model);
-        Assert.Equal("medium", captured.ReasoningEffort);
+        // A 32-token thinking budget maps to the lowest effort level.
+        Assert.Equal("low", captured.ReasoningEffort);
         Assert.Equal(0.3, captured.SamplingHints.Temperature);
         Assert.Equal(0.85, captured.SamplingHints.TopP);
         Assert.Equal(96, captured.SamplingHints.MaxTokens);

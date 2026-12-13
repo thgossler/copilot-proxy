@@ -21,6 +21,7 @@ public sealed class OpenAiChatCompletionRequest
     [JsonPropertyName("tool_choice")] public JsonElement? ToolChoice { get; set; }
     [JsonPropertyName("response_format")] public OpenAiResponseFormat? ResponseFormat { get; set; }
     [JsonPropertyName("reasoning_effort")] public string? ReasoningEffort { get; set; }
+    [JsonPropertyName("parallel_tool_calls")] public bool? ParallelToolCalls { get; set; }
 }
 
 [JsonConverter(typeof(OpenAiChatMessageContentConverter))]
@@ -76,6 +77,10 @@ public sealed class OpenAiAssistantMessage
 {
     [JsonPropertyName("role")] public string Role { get; set; } = "assistant";
     [JsonPropertyName("content")] public string? Content { get; set; }
+    // Non-standard field read by many OpenAI-compatible clients to display model reasoning.
+    [JsonPropertyName("reasoning_content")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReasoningContent { get; set; }
     [JsonPropertyName("tool_calls")] public List<OpenAiToolCall>? ToolCalls { get; set; }
 }
 
@@ -100,6 +105,9 @@ public sealed class OpenAiChatDelta
 {
     [JsonPropertyName("role")] public string? Role { get; set; }
     [JsonPropertyName("content")] public string? Content { get; set; }
+    [JsonPropertyName("reasoning_content")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReasoningContent { get; set; }
     [JsonPropertyName("tool_calls")] public List<OpenAiToolCallDelta>? ToolCalls { get; set; }
 }
 
@@ -146,6 +154,18 @@ public sealed class OpenAiUsage
     [JsonPropertyName("prompt_tokens")] public int PromptTokens { get; set; }
     [JsonPropertyName("completion_tokens")] public int CompletionTokens { get; set; }
     [JsonPropertyName("total_tokens")] public int TotalTokens { get; set; }
+    [JsonPropertyName("prompt_tokens_details")] public OpenAiPromptTokensDetails PromptTokensDetails { get; set; } = new();
+    [JsonPropertyName("completion_tokens_details")] public OpenAiCompletionTokensDetails CompletionTokensDetails { get; set; } = new();
+}
+
+public sealed class OpenAiPromptTokensDetails
+{
+    [JsonPropertyName("cached_tokens")] public int CachedTokens { get; set; }
+}
+
+public sealed class OpenAiCompletionTokensDetails
+{
+    [JsonPropertyName("reasoning_tokens")] public int ReasoningTokens { get; set; }
 }
 
 public sealed class OpenAiResponseFormat

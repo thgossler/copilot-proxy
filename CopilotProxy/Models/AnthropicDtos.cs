@@ -21,6 +21,7 @@ public sealed class AnthropicMessagesRequest
     [JsonPropertyName("tool_choice")] public AnthropicToolChoice? ToolChoice { get; set; }
     [JsonPropertyName("metadata")] public JsonElement? Metadata { get; set; }
     [JsonPropertyName("thinking")] public AnthropicThinkingConfig? Thinking { get; set; }
+    [JsonPropertyName("output_config")] public JsonElement? OutputConfig { get; set; }
 }
 
 public sealed class AnthropicMessage
@@ -31,6 +32,7 @@ public sealed class AnthropicMessage
 
 public sealed class AnthropicTool
 {
+    [JsonPropertyName("type")] public string? Type { get; set; }
     [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
     [JsonPropertyName("description")] public string? Description { get; set; }
     [JsonPropertyName("input_schema")] public JsonElement? InputSchema { get; set; }
@@ -48,6 +50,7 @@ public sealed class AnthropicThinkingConfig
 {
     [JsonPropertyName("type")] public string Type { get; set; } = "enabled";
     [JsonPropertyName("budget_tokens")] public int? BudgetTokens { get; set; }
+    [JsonPropertyName("display")] public string? Display { get; set; }
 }
 
 public sealed class AnthropicMessagesResponse

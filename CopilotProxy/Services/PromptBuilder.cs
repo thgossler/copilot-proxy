@@ -22,6 +22,7 @@ public static class PromptBuilder
         }
 
         var sb = new StringBuilder();
+        var toolNames = new Dictionary<string, string>(StringComparer.Ordinal);
         for (var i = 0; i < ordered.Count; i++)
         {
             var message = ordered[i];
@@ -37,6 +38,14 @@ public static class PromptBuilder
                 if (!string.IsNullOrWhiteSpace(message.ToolCallId))
                 {
                     sb.Append(" id=\"").Append(message.ToolCallId).Append('"');
+                    if (toolNames.TryGetValue(message.ToolCallId, out var toolName))
+                    {
+                        sb.Append(" name=\"").Append(toolName).Append('"');
+                    }
+                }
+                if (message.IsError)
+                {
+                    sb.Append(" is_error=\"true\"");
                 }
                 sb.AppendLine(">");
                 sb.AppendLine(message.Content.Trim());
@@ -52,6 +61,7 @@ public static class PromptBuilder
                 }
                 foreach (var call in message.ToolCalls)
                 {
+                    toolNames[call.ToolCallId] = call.Name;
                     sb.Append("<tool_call id=\"").Append(call.ToolCallId).Append("\" name=\"").Append(call.Name).Append("\">");
                     sb.AppendLine();
                     sb.AppendLine(call.ArgumentsJson);

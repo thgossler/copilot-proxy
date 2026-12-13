@@ -34,18 +34,22 @@ public static class AnthropicMapper
             Stop = req.StopSequences ?? new List<string>()
         };
 
-        var tools = (req.Tools ?? new List<AnthropicTool>())
-            .Select(t =>
+        var tools = new List<ToolDefinition>();
+        foreach (var tool in req.Tools ?? new List<AnthropicTool>())
+        {
+            if (tool.CacheControl.HasValue) cacheControlSeen = true;
+            // Server tools (web_search_*, code_execution_*, ...) run on Anthropic's side and cannot be served here.
+            if (!string.IsNullOrEmpty(tool.Type) && !string.Equals(tool.Type, "custom", StringComparison.OrdinalIgnoreCase))
             {
-                if (t.CacheControl.HasValue) cacheControlSeen = true;
-                return new ToolDefinition
-                {
-                    Name = t.Name,
-                    Description = t.Description,
-                    Parameters = t.InputSchema
-                };
-            })
-            .ToList();
+                continue;
+            }
+            tools.Add(new ToolDefinition
+            {
+                Name = tool.Name,
+                Description = tool.Description,
+                Parameters = tool.InputSchema
+            });
+        }
 
         return (new CopilotChatRequest
         {
@@ -55,9 +59,59 @@ public static class AnthropicMapper
             Attachments = attachments,
             Tools = tools,
             ToolChoice = toolChoice,
+            ResponseFormat = MapOutputFormat(req.OutputConfig),
             SamplingHints = sampling,
-            ReasoningEffort = req.Thinking?.Type == "enabled" ? "medium" : null
+            ReasoningEffort = MapReasoningEffort(req.Thinking, req.OutputConfig),
+            AllowParallelToolCalls = req.ToolChoice?.DisableParallelToolUse == true ? false : null
         }, cacheControlSeen);
+    }
+
+    public static bool EmitsThinking(AnthropicThinkingConfig? thinking) =>
+        thinking != null &&
+        (thinking.Type == "enabled" || thinking.Type == "adaptive") &&
+        !string.Equals(thinking.Display, "omitted", StringComparison.OrdinalIgnoreCase);
+
+    internal static string? MapReasoningEffort(AnthropicThinkingConfig? thinking, JsonElement? outputConfig)
+    {
+        if (outputConfig is { ValueKind: JsonValueKind.Object } config &&
+            config.TryGetProperty("effort", out var effort) &&
+            effort.ValueKind == JsonValueKind.String &&
+            !string.IsNullOrWhiteSpace(effort.GetString()))
+        {
+            return effort.GetString();
+        }
+
+        if (thinking?.Type != "enabled")
+        {
+            return null;
+        }
+
+        return thinking.BudgetTokens switch
+        {
+            null => "medium",
+            < 4096 => "low",
+            < 16384 => "medium",
+            < 32768 => "high",
+            _ => "xhigh"
+        };
+    }
+
+    private static ResponseFormatHint? MapOutputFormat(JsonElement? outputConfig)
+    {
+        if (outputConfig is not { ValueKind: JsonValueKind.Object } config ||
+            !config.TryGetProperty("format", out var format) ||
+            format.ValueKind != JsonValueKind.Object ||
+            !format.TryGetProperty("type", out var type) ||
+            type.GetString() != "json_schema")
+        {
+            return null;
+        }
+
+        return new ResponseFormatHint
+        {
+            Type = "json_schema",
+            Schema = format.TryGetProperty("schema", out var schema) ? schema.Clone() : null
+        };
     }
 
     private static List<string> ExtractSystemMessages(JsonElement? system, out bool cacheControlSeen)
@@ -110,8 +164,9 @@ public static class AnthropicMapper
         }
 
         var textBuilder = new StringBuilder();
+        var messageAttachments = new List<Attachment>();
         var toolCalls = new List<CopilotToolCall>();
-        var toolResults = new List<(string Id, string Content)>();
+        var toolResults = new List<ChatMessage>();
 
         foreach (var block in msg.Content.EnumerateArray())
         {
@@ -121,20 +176,6 @@ public static class AnthropicMapper
             var type = block.TryGetProperty("type", out var t) ? t.GetString() : null;
             switch (type)
             {
-                case "text":
-                    if (block.TryGetProperty("text", out var text))
-                    {
-                        if (textBuilder.Length > 0) textBuilder.Append('\n');
-                        textBuilder.Append(text.GetString());
-                    }
-                    break;
-                case "image":
-                    if (block.TryGetProperty("source", out var source) && source.ValueKind == JsonValueKind.Object)
-                    {
-                        var attachment = ConvertImageBlock(source);
-                        if (attachment != null) attachments.Add(attachment);
-                    }
-                    break;
                 case "tool_use":
                     var id = block.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
                     var name = block.TryGetProperty("name", out var nameEl) ? nameEl.GetString() : null;
@@ -152,61 +193,186 @@ public static class AnthropicMapper
                     break;
                 case "tool_result":
                     var trId = block.TryGetProperty("tool_use_id", out var trIdEl) ? trIdEl.GetString() : null;
-                    var trContent = ExtractToolResultContent(block);
                     if (!string.IsNullOrEmpty(trId))
                     {
-                        toolResults.Add((trId, trContent));
+                        toolResults.Add(ConvertToolResult(block, trId, attachments));
                     }
                     break;
-                case "thinking":
-                    // Drop incoming thinking blocks — they're not replayed to the model.
+                default:
+                    // thinking / redacted_thinking blocks cannot be replayed through the SDK and are dropped.
+                    AppendContentBlock(block, type, textBuilder, attachments, messageAttachments);
                     break;
             }
         }
 
-        if (toolResults.Count > 0)
-        {
-            foreach (var (id, content) in toolResults)
-            {
-                messages.Add(new ChatMessage
-                {
-                    Role = "tool",
-                    ToolCallId = id,
-                    Content = content
-                });
-            }
-        }
+        messages.AddRange(toolResults);
 
-        if (toolCalls.Count > 0 || textBuilder.Length > 0)
+        if (toolCalls.Count > 0 || textBuilder.Length > 0 || messageAttachments.Count > 0)
         {
             messages.Add(new ChatMessage
             {
                 Role = msg.Role,
                 Content = textBuilder.ToString(),
-                ToolCalls = toolCalls
+                ToolCalls = toolCalls,
+                Attachments = messageAttachments
             });
         }
     }
 
-    private static string ExtractToolResultContent(JsonElement block)
+    private static ChatMessage ConvertToolResult(JsonElement block, string toolUseId, List<Attachment> attachments)
     {
-        if (!block.TryGetProperty("content", out var content)) return string.Empty;
-        if (content.ValueKind == JsonValueKind.String) return content.GetString() ?? string.Empty;
-        if (content.ValueKind == JsonValueKind.Array)
+        var text = new StringBuilder();
+        var toolAttachments = new List<Attachment>();
+        if (block.TryGetProperty("content", out var content))
         {
-            var sb = new StringBuilder();
-            foreach (var item in content.EnumerateArray())
+            if (content.ValueKind == JsonValueKind.String)
             {
-                if (item.ValueKind == JsonValueKind.Object && item.TryGetProperty("type", out var type) &&
-                    type.GetString() == "text" && item.TryGetProperty("text", out var t))
+                text.Append(content.GetString());
+            }
+            else if (content.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in content.EnumerateArray())
                 {
-                    if (sb.Length > 0) sb.Append('\n');
-                    sb.Append(t.GetString());
+                    if (item.ValueKind != JsonValueKind.Object) continue;
+                    var type = item.TryGetProperty("type", out var t) ? t.GetString() : null;
+                    AppendContentBlock(item, type, text, attachments, toolAttachments);
                 }
             }
-            return sb.ToString();
+            else if (content.ValueKind != JsonValueKind.Null)
+            {
+                text.Append(content.GetRawText());
+            }
         }
-        return content.GetRawText();
+
+        return new ChatMessage
+        {
+            Role = "tool",
+            ToolCallId = toolUseId,
+            Content = text.ToString(),
+            IsError = block.TryGetProperty("is_error", out var isError) && isError.ValueKind == JsonValueKind.True,
+            Attachments = toolAttachments
+        };
+    }
+
+    private static void AppendContentBlock(
+        JsonElement block,
+        string? type,
+        StringBuilder text,
+        List<Attachment> attachments,
+        List<Attachment> messageAttachments)
+    {
+        switch (type)
+        {
+            case "text":
+                if (block.TryGetProperty("text", out var textElement))
+                {
+                    AppendLine(text, textElement.GetString());
+                }
+                break;
+            case "image":
+                if (block.TryGetProperty("source", out var source) && source.ValueKind == JsonValueKind.Object)
+                {
+                    var attachment = ConvertImageBlock(source);
+                    if (attachment != null)
+                    {
+                        AppendLine(text, AttachmentMarker.Add(attachments, messageAttachments, attachment));
+                    }
+                }
+                break;
+            case "document":
+                AppendDocument(block, text, attachments, messageAttachments);
+                break;
+            case "search_result":
+                var sourceName = block.TryGetProperty("source", out var s) ? s.GetString() : null;
+                var title = block.TryGetProperty("title", out var ti) ? ti.GetString() : null;
+                AppendLine(text, $"<search_result source=\"{sourceName}\" title=\"{title}\">\n{ExtractText(block, "content")}\n</search_result>");
+                break;
+        }
+    }
+
+    private static void AppendDocument(
+        JsonElement block,
+        StringBuilder text,
+        List<Attachment> attachments,
+        List<Attachment> messageAttachments)
+    {
+        if (!block.TryGetProperty("source", out var source) || source.ValueKind != JsonValueKind.Object)
+        {
+            return;
+        }
+
+        var title = block.TryGetProperty("title", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
+        var context = block.TryGetProperty("context", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() : null;
+        var sourceType = source.TryGetProperty("type", out var st) ? st.GetString() : null;
+        switch (sourceType)
+        {
+            case "text":
+            case "content":
+                var body = sourceType == "text"
+                    ? source.TryGetProperty("data", out var data) ? data.GetString() : null
+                    : ExtractText(source, "content");
+                var header = string.IsNullOrWhiteSpace(title) ? "<document>" : $"<document title=\"{title}\">";
+                AppendLine(text, string.IsNullOrWhiteSpace(context)
+                    ? $"{header}\n{body}\n</document>"
+                    : $"{header}\n<context>{context}</context>\n{body}\n</document>");
+                break;
+            case "base64":
+                var mime = source.TryGetProperty("media_type", out var mt) ? mt.GetString() ?? "application/pdf" : "application/pdf";
+                var base64 = source.TryGetProperty("data", out var b) ? b.GetString() : null;
+                if (!string.IsNullOrEmpty(base64))
+                {
+                    var blob = new AttachmentBlob
+                    {
+                        Data = base64,
+                        MimeType = mime,
+                        DisplayName = string.IsNullOrWhiteSpace(title) ? "document.pdf" : title
+                    };
+                    AppendLine(text, AttachmentMarker.Add(attachments, messageAttachments, blob));
+                }
+                break;
+            case "url":
+                var url = source.TryGetProperty("url", out var u) ? u.GetString() : null;
+                if (string.IsNullOrEmpty(url) || !url.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new ApiException(
+                        400,
+                        "invalid_request_error",
+                        "Anthropic document source 'url' must be a file:// path. Remote URLs are not fetched by the Copilot SDK transport.",
+                        "invalid_request_error");
+                }
+                AppendLine(text, AttachmentMarker.Add(attachments, messageAttachments, ToFileAttachment(url, "Document")));
+                break;
+            default:
+                throw new ApiException(
+                    400,
+                    "invalid_request_error",
+                    $"Anthropic document source type '{sourceType}' is not supported by the Copilot SDK transport.",
+                    "invalid_request_error");
+        }
+    }
+
+    private static string ExtractText(JsonElement element, string propertyName)
+    {
+        if (!element.TryGetProperty(propertyName, out var content)) return string.Empty;
+        if (content.ValueKind == JsonValueKind.String) return content.GetString() ?? string.Empty;
+        if (content.ValueKind != JsonValueKind.Array) return string.Empty;
+
+        var sb = new StringBuilder();
+        foreach (var item in content.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.Object && item.TryGetProperty("text", out var t))
+            {
+                AppendLine(sb, t.GetString());
+            }
+        }
+        return sb.ToString();
+    }
+
+    private static void AppendLine(StringBuilder sb, string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return;
+        if (sb.Length > 0) sb.Append('\n');
+        sb.Append(value);
     }
 
     private static Attachment? ConvertImageBlock(JsonElement source)
@@ -221,7 +387,7 @@ public static class AnthropicMapper
             {
                 Data = data,
                 MimeType = mime ?? "image/png",
-                DisplayName = "image"
+                DisplayName = $"image{OpenAiContentMapper.GuessExtension(mime ?? "image/png")}"
             };
         }
         if (type == "url")
@@ -230,15 +396,7 @@ public static class AnthropicMapper
             if (string.IsNullOrEmpty(url)) return null;
             if (url.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
             {
-                try
-                {
-                    var path = LocalFilePath.FromUri(url, OperatingSystem.IsWindows());
-                    return new AttachmentFile { Path = path, DisplayName = Path.GetFileName(path) };
-                }
-                catch (UriFormatException)
-                {
-                    throw new ApiException(400, "invalid_request_error", "Image file URL is malformed.", "invalid_request_error");
-                }
+                return ToFileAttachment(url, "Image");
             }
             throw new ApiException(
                 400,
@@ -247,6 +405,19 @@ public static class AnthropicMapper
                 "invalid_request_error");
         }
         return null;
+    }
+
+    private static AttachmentFile ToFileAttachment(string url, string kind)
+    {
+        try
+        {
+            var path = LocalFilePath.FromUri(url, OperatingSystem.IsWindows());
+            return new AttachmentFile { Path = path, DisplayName = Path.GetFileName(path) };
+        }
+        catch (UriFormatException)
+        {
+            throw new ApiException(400, "invalid_request_error", $"{kind} file URL is malformed.", "invalid_request_error");
+        }
     }
 
     private static ToolChoice MapToolChoice(AnthropicToolChoice choice)
@@ -294,7 +465,7 @@ public static class AnthropicMapper
             });
         }
 
-        var stopReason = toolCalls.Count > 0 ? "tool_use" : "end_turn";
+        var stopReason = MapStopReason(result.StopReason, result.StopSequence, toolCalls.Count > 0);
 
         return new AnthropicMessagesResponse
         {
@@ -302,13 +473,29 @@ public static class AnthropicMapper
             Model = string.IsNullOrEmpty(result.Model) ? requestedModel : result.Model,
             Content = content,
             StopReason = stopReason,
-            Usage = new AnthropicUsage
-            {
-                InputTokens = result.Usage?.InputTokens ?? 0,
-                OutputTokens = result.Usage?.OutputTokens ?? 0,
-                CacheReadInputTokens = result.Usage?.CacheReadTokens ?? 0,
-                CacheCreationInputTokens = result.Usage?.CacheWriteTokens ?? 0
-            }
+            StopSequence = stopReason == "stop_sequence" ? result.StopSequence : null,
+            Usage = MapUsage(result.Usage)
+        };
+    }
+
+    public static string MapStopReason(string stopReason, string? stopSequence, bool hasToolCalls)
+    {
+        if (stopReason == "length") return "max_tokens";
+        if (hasToolCalls) return "tool_use";
+        if (stopReason == "content_filter") return "refusal";
+        return stopSequence != null ? "stop_sequence" : "end_turn";
+    }
+
+    /// <summary>Anthropic reports input_tokens exclusive of cache reads and writes; Copilot reports them inclusive.</summary>
+    public static AnthropicUsage MapUsage(CopilotUsageInfo? usage)
+    {
+        if (usage == null) return new AnthropicUsage();
+        return new AnthropicUsage
+        {
+            InputTokens = Math.Max(0, usage.InputTokens - usage.CacheReadTokens - usage.CacheWriteTokens),
+            OutputTokens = usage.OutputTokens,
+            CacheReadInputTokens = usage.CacheReadTokens,
+            CacheCreationInputTokens = usage.CacheWriteTokens
         };
     }
 

@@ -49,9 +49,10 @@ public static class OpenAiResponsesEndpoint
 
             var resolvedModel = localModel.Id ?? localModel.Name ?? requestedModel ?? "unknown";
             CopilotChatRequest chatRequest;
+            HashSet<string> customTools;
             try
             {
-                chatRequest = BuildRequest(root, resolvedModel);
+                chatRequest = BuildRequest(root, resolvedModel, out customTools);
             }
             catch (Exception ex) when (ex is InvalidOperationException or FormatException or OverflowException)
             {
@@ -61,6 +62,7 @@ public static class OpenAiResponsesEndpoint
             {
                 throw new ApiException(400, "invalid_request_error", "'input' must contain at least one supported item.", "invalid_request_error");
             }
+            ModelRequestNormalizer.Apply(chatRequest, localModel);
             chatRequest.RequestHeaders = RequestHeaderForwarder.Extract(context.Request.Headers);
 
             var stream = root.TryGetProperty("stream", out var s) && s.ValueKind == JsonValueKind.True;
@@ -70,31 +72,23 @@ public static class OpenAiResponsesEndpoint
             if (stream)
             {
                 ApiErrorResponder.SetResponsesStreamState(context, responseId, createdAt, resolvedModel);
-                await StreamAsync(context, backend, chatRequest, resolvedModel, responseId, createdAt, ct);
+                await StreamAsync(context, backend, chatRequest, customTools, resolvedModel, responseId, createdAt, ct);
                 return;
             }
 
             var result = await backend.ChatAsync(chatRequest, null, null, null, ct);
-            var output = BuildOutputItems(result, out var outputText);
+            var output = BuildOutputItems(result, customTools, out var outputText);
             var response = new
             {
                 id = responseId,
                 @object = "response",
                 created_at = createdAt,
-                status = "completed",
+                status = result.StopReason == "length" ? "incomplete" : "completed",
+                incomplete_details = result.StopReason == "length" ? new { reason = "max_output_tokens" } : null,
                 model = result.Model,
                 output,
                 output_text = outputText,
-                usage = new
-                {
-                    input_tokens = result.Usage?.InputTokens ?? 0,
-                    output_tokens = result.Usage?.OutputTokens ?? 0,
-                    total_tokens = result.Usage?.TotalTokens ?? 0,
-                    output_tokens_details = new
-                    {
-                        reasoning_tokens = result.Usage?.ReasoningTokens ?? 0
-                    }
-                },
+                usage = ToResponsesUsage(result.Usage),
                 metadata = (object?)null
             };
             context.Response.ContentType = "application/json";
@@ -102,10 +96,20 @@ public static class OpenAiResponsesEndpoint
         });
     }
 
+    private static object ToResponsesUsage(CopilotUsageInfo? usage) => new
+    {
+        input_tokens = usage?.InputTokens ?? 0,
+        input_tokens_details = new { cached_tokens = usage?.CacheReadTokens ?? 0 },
+        output_tokens = usage?.OutputTokens ?? 0,
+        output_tokens_details = new { reasoning_tokens = usage?.ReasoningTokens ?? 0 },
+        total_tokens = usage?.TotalTokens ?? 0
+    };
+
     private static async Task StreamAsync(
         HttpContext context,
         ICopilotBackend backend,
         CopilotChatRequest chatRequest,
+        HashSet<string> customTools,
         string model,
         string responseId,
         long createdAt,
@@ -292,12 +296,18 @@ public static class OpenAiResponsesEndpoint
                 CloseMessageItemIfOpen();
                 state = new ToolItemState
                 {
-                    ItemId = $"fc_{Guid.NewGuid():N}",
+                    ItemId = $"{(customTools.Contains(delta.Name) ? "ctc" : "fc")}_{Guid.NewGuid():N}",
                     OutputIndex = nextOutputIndex++,
                     Name = delta.Name,
                     Arguments = new StringBuilder()
                 };
                 toolItems[delta.ToolCallId] = state;
+                if (customTools.Contains(state.Name))
+                {
+                    // Custom tool input is emitted once complete, after it is unwrapped from the function arguments.
+                    state.Arguments.Append(delta.ArgumentsDelta);
+                    return;
+                }
                 sse.Send("response.output_item.added", new
                 {
                     type = "response.output_item.added",
@@ -316,6 +326,10 @@ public static class OpenAiResponsesEndpoint
             if (!string.IsNullOrEmpty(delta.ArgumentsDelta))
             {
                 state.Arguments.Append(delta.ArgumentsDelta);
+                if (customTools.Contains(state.Name))
+                {
+                    return;
+                }
                 sse.Send("response.function_call_arguments.delta", new
                 {
                     type = "response.function_call_arguments.delta",
@@ -336,6 +350,25 @@ public static class OpenAiResponsesEndpoint
         // Tool calls — for any final ToolRequest the SDK gave us at the end (no streamed deltas), emit a one-shot args delta.
         foreach (var call in result.ToolCalls)
         {
+            if (customTools.Contains(call.Name))
+            {
+                var customItemId = toolItems.TryGetValue(call.ToolCallId, out var customState)
+                    ? customState.ItemId
+                    : $"ctc_{Guid.NewGuid():N}";
+                var customOutputIndex = customState?.OutputIndex ?? nextOutputIndex++;
+                var customItem = new
+                {
+                    type = "custom_tool_call",
+                    id = customItemId,
+                    status = "completed",
+                    call_id = call.ToolCallId,
+                    name = call.Name,
+                    input = UnwrapCustomToolInput(call.ArgumentsJson)
+                };
+                sse.Send("response.output_item.added", new { type = "response.output_item.added", output_index = customOutputIndex, item = customItem });
+                sse.Send("response.output_item.done", new { type = "response.output_item.done", output_index = customOutputIndex, item = customItem });
+                continue;
+            }
             if (!toolItems.TryGetValue(call.ToolCallId, out var state))
             {
                 state = new ToolItemState
@@ -397,33 +430,27 @@ public static class OpenAiResponsesEndpoint
 
         var final = BuildOutputItems(
             result,
+            customTools,
             out var outputText,
             textBuffer.ToString(),
             toolItems,
             reasoningItemAdded ? (reasoningItemId, reasoningBuffer.ToString()) : null,
             messageItemAdded ? messageItemId : null);
-        sse.Send("response.completed", new
+        var incomplete = result.StopReason == "length";
+        sse.Send(incomplete ? "response.incomplete" : "response.completed", new
         {
-            type = "response.completed",
+            type = incomplete ? "response.incomplete" : "response.completed",
             response = new
             {
                 id = responseId,
                 @object = "response",
                 created_at = createdAt,
-                status = "completed",
+                status = incomplete ? "incomplete" : "completed",
+                incomplete_details = incomplete ? new { reason = "max_output_tokens" } : null,
                 model = result.Model,
                 output = final,
                 output_text = outputText,
-                usage = new
-                {
-                    input_tokens = result.Usage?.InputTokens ?? 0,
-                    output_tokens = result.Usage?.OutputTokens ?? 0,
-                    total_tokens = result.Usage?.TotalTokens ?? 0,
-                    output_tokens_details = new
-                    {
-                        reasoning_tokens = result.Usage?.ReasoningTokens ?? 0
-                    }
-                }
+                usage = ToResponsesUsage(result.Usage)
             }
         });
     }
@@ -473,18 +500,19 @@ public static class OpenAiResponsesEndpoint
         });
     }
 
-    private static List<object> BuildOutputItems(CopilotChatResult result, out string outputText)
+    private static List<object> BuildOutputItems(CopilotChatResult result, HashSet<string> customTools, out string outputText)
     {
         (string Id, string Text)? reasoning = null;
         if (!string.IsNullOrEmpty(result.ReasoningContent))
         {
             reasoning = (result.ReasoningId ?? $"rs_{Guid.NewGuid():N}", result.ReasoningContent!);
         }
-        return BuildOutputItems(result, out outputText, result.Content, null, reasoning);
+        return BuildOutputItems(result, customTools, out outputText, result.Content, null, reasoning);
     }
 
     private static List<object> BuildOutputItems(
         CopilotChatResult result,
+        HashSet<string> customTools,
         out string outputText,
         string text,
         Dictionary<string, ToolItemState>? streamedTools,
@@ -532,6 +560,19 @@ public static class OpenAiResponsesEndpoint
                 args = st.Arguments.Length > 0 ? st.Arguments.ToString() : args;
                 itemId = st.ItemId;
             }
+            if (customTools.Contains(call.Name))
+            {
+                items.Add(new
+                {
+                    type = "custom_tool_call",
+                    id = itemId,
+                    status = "completed",
+                    call_id = call.ToolCallId,
+                    name = call.Name,
+                    input = UnwrapCustomToolInput(call.ArgumentsJson)
+                });
+                continue;
+            }
             items.Add(new
             {
                 type = "function_call",
@@ -546,11 +587,12 @@ public static class OpenAiResponsesEndpoint
         return items;
     }
 
-    private static CopilotChatRequest BuildRequest(JsonElement root, string resolvedModel)
+    private static CopilotChatRequest BuildRequest(JsonElement root, string resolvedModel, out HashSet<string> customTools)
     {
         var systemMessages = new List<string>();
         var messages = new List<ChatMessage>();
         var attachments = new List<Attachment>();
+        customTools = new HashSet<string>(StringComparer.Ordinal);
 
         if (root.TryGetProperty("instructions", out var instr) && instr.ValueKind == JsonValueKind.String)
         {
@@ -577,13 +619,20 @@ public static class OpenAiResponsesEndpoint
             {
                 if (tool.ValueKind != JsonValueKind.Object) continue;
                 var type = tool.TryGetProperty("type", out var ty) ? ty.GetString() : null;
-                if (!string.Equals(type, "function", StringComparison.OrdinalIgnoreCase)) continue;
                 var name = tool.TryGetProperty("name", out var n) ? n.GetString() : null;
                 if (string.IsNullOrWhiteSpace(name)) continue;
+                var description = tool.TryGetProperty("description", out var d) ? d.GetString() : null;
+                if (string.Equals(type, "custom", StringComparison.OrdinalIgnoreCase))
+                {
+                    customTools.Add(name);
+                    tools.Add(BuildCustomToolDefinition(name, description, tool));
+                    continue;
+                }
+                if (!string.Equals(type, "function", StringComparison.OrdinalIgnoreCase)) continue;
                 tools.Add(new ToolDefinition
                 {
                     Name = name,
-                    Description = tool.TryGetProperty("description", out var d) ? d.GetString() : null,
+                    Description = description,
                     Parameters = tool.TryGetProperty("parameters", out var p) ? p : (JsonElement?)null
                 });
             }
@@ -610,9 +659,79 @@ public static class OpenAiResponsesEndpoint
             Attachments = attachments,
             Tools = tools,
             ToolChoice = toolChoice,
+            ResponseFormat = ParseTextFormat(root),
             SamplingHints = sampling,
-            ReasoningEffort = reasoningEffort
+            ReasoningEffort = reasoningEffort,
+            AllowParallelToolCalls = root.TryGetProperty("parallel_tool_calls", out var parallel) && parallel.ValueKind == JsonValueKind.False
+                ? false
+                : null
         };
+    }
+
+    private static ResponseFormatHint? ParseTextFormat(JsonElement root)
+    {
+        if (!root.TryGetProperty("text", out var text) || text.ValueKind != JsonValueKind.Object ||
+            !text.TryGetProperty("format", out var format) || format.ValueKind != JsonValueKind.Object ||
+            !format.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String)
+        {
+            return null;
+        }
+
+        var formatType = type.GetString();
+        if (formatType is not ("json_schema" or "json_object"))
+        {
+            return null;
+        }
+
+        return new ResponseFormatHint
+        {
+            Type = formatType,
+            Schema = format.TryGetProperty("schema", out var schema) ? schema.Clone() : null,
+            SchemaName = format.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String ? name.GetString() : null
+        };
+    }
+
+    /// <summary>Freeform custom tools are exposed to the model as a function taking a single raw string.</summary>
+    private static ToolDefinition BuildCustomToolDefinition(string name, string? description, JsonElement tool)
+    {
+        var inputDescription = "Raw tool input.";
+        if (tool.TryGetProperty("format", out var format) && format.ValueKind == JsonValueKind.Object &&
+            format.TryGetProperty("type", out var formatType) && formatType.GetString() == "grammar" &&
+            format.TryGetProperty("definition", out var definition) && definition.ValueKind == JsonValueKind.String)
+        {
+            var syntax = format.TryGetProperty("syntax", out var s) ? s.GetString() : "grammar";
+            inputDescription = $"Raw tool input that must conform to this {syntax} grammar:\n{definition.GetString()}";
+        }
+
+        return new ToolDefinition
+        {
+            Name = name,
+            Description = description,
+            Parameters = JsonSerializer.SerializeToElement(new
+            {
+                type = "object",
+                properties = new { input = new { type = "string", description = inputDescription } },
+                required = new[] { "input" }
+            })
+        };
+    }
+
+    private static string UnwrapCustomToolInput(string argumentsJson)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(argumentsJson);
+            if (document.RootElement.ValueKind == JsonValueKind.Object &&
+                document.RootElement.TryGetProperty("input", out var input) &&
+                input.ValueKind == JsonValueKind.String)
+            {
+                return input.GetString() ?? string.Empty;
+            }
+        }
+        catch (JsonException)
+        {
+        }
+        return argumentsJson;
     }
 
     private static void ParseInput(
@@ -636,28 +755,39 @@ public static class OpenAiResponsesEndpoint
             if (string.IsNullOrEmpty(type) || string.Equals(type, "message", StringComparison.OrdinalIgnoreCase))
             {
                 var role = item.TryGetProperty("role", out var r) ? r.GetString() : "user";
+                item.TryGetProperty("content", out var content);
                 if (string.Equals(role, "system", StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(role, "developer", StringComparison.OrdinalIgnoreCase))
                 {
-                    var (sysText, _) = FlattenInputContent(item);
+                    var sysText = FlattenContentParts(content, attachments, null);
                     if (!string.IsNullOrWhiteSpace(sysText)) systemMessages.Add(sysText);
                     continue;
                 }
-                var (text, msgAttachments) = FlattenInputContent(item);
-                attachments.AddRange(msgAttachments);
+                var messageAttachments = new List<Attachment>();
                 messages.Add(new ChatMessage
                 {
                     Role = role ?? "user",
-                    Content = text
+                    Content = FlattenContentParts(content, attachments, messageAttachments),
+                    Attachments = messageAttachments
                 });
             }
-            else if (string.Equals(type, "function_call", StringComparison.OrdinalIgnoreCase))
+            else if (string.Equals(type, "function_call", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(type, "custom_tool_call", StringComparison.OrdinalIgnoreCase))
             {
                 var callId = item.TryGetProperty("call_id", out var cid) ? cid.GetString() : item.TryGetProperty("id", out var id) ? id.GetString() : Guid.NewGuid().ToString("N");
                 var name = item.TryGetProperty("name", out var n) ? n.GetString() : null;
-                var args = item.TryGetProperty("arguments", out var a)
-                    ? (a.ValueKind == JsonValueKind.String ? a.GetString() ?? "{}" : a.GetRawText())
-                    : "{}";
+                string args;
+                if (string.Equals(type, "custom_tool_call", StringComparison.OrdinalIgnoreCase))
+                {
+                    var rawInput = item.TryGetProperty("input", out var ci) && ci.ValueKind == JsonValueKind.String ? ci.GetString() : string.Empty;
+                    args = JsonSerializer.Serialize(new { input = rawInput });
+                }
+                else
+                {
+                    args = item.TryGetProperty("arguments", out var a)
+                        ? (a.ValueKind == JsonValueKind.String ? a.GetString() ?? "{}" : a.GetRawText())
+                        : "{}";
+                }
                 if (!string.IsNullOrWhiteSpace(name))
                 {
                     messages.Add(new ChatMessage
@@ -670,50 +800,58 @@ public static class OpenAiResponsesEndpoint
                     });
                 }
             }
-            else if (string.Equals(type, "function_call_output", StringComparison.OrdinalIgnoreCase))
+            else if (string.Equals(type, "function_call_output", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(type, "custom_tool_call_output", StringComparison.OrdinalIgnoreCase))
             {
                 var callId = item.TryGetProperty("call_id", out var cid) ? cid.GetString() : null;
-                var output = item.TryGetProperty("output", out var o)
-                    ? (o.ValueKind == JsonValueKind.String ? o.GetString() ?? string.Empty : o.GetRawText())
-                    : string.Empty;
+                var messageAttachments = new List<Attachment>();
+                string output = string.Empty;
+                if (item.TryGetProperty("output", out var o))
+                {
+                    output = o.ValueKind switch
+                    {
+                        JsonValueKind.String => o.GetString() ?? string.Empty,
+                        JsonValueKind.Array => FlattenContentParts(o, attachments, messageAttachments),
+                        _ => o.GetRawText()
+                    };
+                }
                 messages.Add(new ChatMessage
                 {
                     Role = "tool",
                     ToolCallId = callId,
-                    Content = output
+                    Content = output,
+                    Attachments = messageAttachments
                 });
             }
         }
     }
 
-    private static (string Text, List<Attachment> Attachments) FlattenInputContent(JsonElement item)
+    /// <summary>
+    /// Flattens Responses content parts to text. Images become inline markers and attachments,
+    /// unless <paramref name="messageAttachments"/> is null.
+    /// </summary>
+    private static string FlattenContentParts(JsonElement content, List<Attachment> attachments, List<Attachment>? messageAttachments)
     {
-        var sb = new StringBuilder();
-        var attachments = new List<Attachment>();
-        if (!item.TryGetProperty("content", out var content)) return (string.Empty, attachments);
-
         if (content.ValueKind == JsonValueKind.String)
         {
-            return (content.GetString() ?? string.Empty, attachments);
+            return content.GetString() ?? string.Empty;
         }
-        if (content.ValueKind != JsonValueKind.Array) return (string.Empty, attachments);
+        if (content.ValueKind != JsonValueKind.Array) return string.Empty;
 
+        var sb = new StringBuilder();
         foreach (var part in content.EnumerateArray())
         {
             if (part.ValueKind != JsonValueKind.Object) continue;
             var type = part.TryGetProperty("type", out var t) ? t.GetString() : null;
+            string? text = null;
             switch (type)
             {
                 case "input_text":
                 case "output_text":
                 case "text":
-                    if (part.TryGetProperty("text", out var text))
-                    {
-                        if (sb.Length > 0) sb.Append('\n');
-                        sb.Append(text.GetString());
-                    }
+                    text = part.TryGetProperty("text", out var textElement) ? textElement.GetString() : null;
                     break;
-                case "input_image":
+                case "input_image" when messageAttachments != null:
                     string? url = null;
                     if (part.TryGetProperty("image_url", out var iu))
                     {
@@ -722,12 +860,20 @@ public static class OpenAiResponsesEndpoint
                     if (!string.IsNullOrEmpty(url))
                     {
                         var attachment = OpenAiContentMapper.ConvertImageUrl(url);
-                        if (attachment != null) attachments.Add(attachment);
+                        if (attachment != null)
+                        {
+                            text = AttachmentMarker.Add(attachments, messageAttachments, attachment);
+                        }
                     }
                     break;
             }
+            if (!string.IsNullOrEmpty(text))
+            {
+                if (sb.Length > 0) sb.Append('\n');
+                sb.Append(text);
+            }
         }
-        return (sb.ToString(), attachments);
+        return sb.ToString();
     }
 
     private static ToolChoice? ParseToolChoice(JsonElement tc)
@@ -744,7 +890,8 @@ public static class OpenAiResponsesEndpoint
         }
         if (tc.ValueKind == JsonValueKind.Object &&
             tc.TryGetProperty("type", out var type) &&
-            string.Equals(type.GetString(), "function", StringComparison.OrdinalIgnoreCase) &&
+            (string.Equals(type.GetString(), "function", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(type.GetString(), "custom", StringComparison.OrdinalIgnoreCase)) &&
             tc.TryGetProperty("name", out var name))
         {
             return new ToolChoice { Mode = "function", FunctionName = name.GetString() };

@@ -9,41 +9,65 @@ namespace CopilotProxy.Services;
 
 public static class OpenAiContentMapper
 {
-    public static (string Text, List<Attachment> Attachments) Flatten(OpenAiChatMessageContent? content)
+    /// <summary>Returns only the text parts, for messages such as system prompts that cannot carry attachments.</summary>
+    public static string FlattenText(OpenAiChatMessageContent? content)
+    {
+        if (content?.Parts == null)
+        {
+            return content?.Text ?? string.Empty;
+        }
+
+        return string.Join('\n', content.Parts
+            .Where(p => string.Equals(p.Type, "text", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(p.Text))
+            .Select(p => p.Text));
+    }
+
+    /// <summary>
+    /// Returns the message text with inline markers for images, which are added to both attachment lists.
+    /// </summary>
+    public static string Flatten(
+        OpenAiChatMessageContent? content,
+        List<Attachment> attachments,
+        List<Attachment> messageAttachments)
     {
         if (content == null || content.IsEmpty)
         {
-            return (string.Empty, new List<Attachment>());
+            return string.Empty;
         }
 
         if (content.Text != null && content.Parts == null)
         {
-            return (content.Text, new List<Attachment>());
+            return content.Text;
         }
 
         var sb = new StringBuilder();
-        var attachments = new List<Attachment>();
         if (content.Parts != null)
         {
             foreach (var part in content.Parts)
             {
-                if (string.Equals(part.Type, "text", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(part.Text))
+                string? text = null;
+                if (string.Equals(part.Type, "text", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (sb.Length > 0) sb.Append('\n');
-                    sb.Append(part.Text);
+                    text = part.Text;
                 }
                 else if (string.Equals(part.Type, "image_url", StringComparison.OrdinalIgnoreCase) && part.ImageUrl != null)
                 {
                     var attachment = ConvertImageUrl(part.ImageUrl.Url);
                     if (attachment != null)
                     {
-                        attachments.Add(attachment);
+                        text = AttachmentMarker.Add(attachments, messageAttachments, attachment);
                     }
+                }
+
+                if (!string.IsNullOrEmpty(text))
+                {
+                    if (sb.Length > 0) sb.Append('\n');
+                    sb.Append(text);
                 }
             }
         }
 
-        return (sb.ToString(), attachments);
+        return sb.ToString();
     }
 
     public static Attachment? ConvertImageUrl(string url)
@@ -115,7 +139,7 @@ public static class OpenAiContentMapper
             "invalid_request_error");
     }
 
-    private static string GuessExtension(string mime) => mime.ToLowerInvariant() switch
+    internal static string GuessExtension(string mime) => mime.ToLowerInvariant() switch
     {
         "image/jpeg" or "image/jpg" => ".jpg",
         "image/png" => ".png",

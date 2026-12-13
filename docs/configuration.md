@@ -191,7 +191,14 @@ dotnet run --project CopilotProxy -- --host 0.0.0.0 --https \
 --copilot-ghes-host <hostname-or-url>
 --copilot-ghes-token <token>
 --copilot-env KEY=VALUE
+--copilot-native-history true|false
 ```
+
+`--copilot-native-history` (default `true`) replays the client's conversation
+as native Copilot session turns, including tool requests and tool results. Set
+it to `false` to send earlier turns as a single flattened transcript instead.
+The proxy also falls back to the transcript automatically when a conversation
+cannot be imported, for example when it ends with an assistant prefill.
 
 Managed runtimes default to the current user's `.copilot-proxy/copilot`
 directory: `~/.copilot-proxy/copilot` on macOS/Linux and

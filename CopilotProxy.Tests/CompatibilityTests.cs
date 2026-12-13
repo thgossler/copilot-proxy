@@ -100,6 +100,7 @@ public class CompatibilityTests
         Assert.Equal("lookup_value", declaration.Name);
         Assert.Equal("Look up a named value.", declaration.Description);
         Assert.True(Assert.IsType<bool>(declaration.AdditionalProperties?["skip_permission"]));
+        Assert.True(Assert.IsType<bool>(declaration.AdditionalProperties?["is_override"]));
     }
 
     [Fact]
@@ -208,7 +209,8 @@ public class CompatibilityTests
     {
         var json = "{\"role\":\"user\",\"content\":\"hello\"}";
         var msg = JsonSerializer.Deserialize<OpenAiChatMessage>(json)!;
-        var (text, attachments) = OpenAiContentMapper.Flatten(msg.Content);
+        var attachments = new List<Attachment>();
+        var text = OpenAiContentMapper.Flatten(msg.Content, attachments, new List<Attachment>());
         Assert.Equal("hello", text);
         Assert.Empty(attachments);
     }
@@ -220,9 +222,12 @@ public class CompatibilityTests
         {"role":"user","content":[{"type":"text","text":"describe this"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]}
         """;
         var msg = JsonSerializer.Deserialize<OpenAiChatMessage>(json)!;
-        var (text, attachments) = OpenAiContentMapper.Flatten(msg.Content);
-        Assert.Equal("describe this", text);
+        var attachments = new List<Attachment>();
+        var messageAttachments = new List<Attachment>();
+        var text = OpenAiContentMapper.Flatten(msg.Content, attachments, messageAttachments);
+        Assert.Equal("describe this\n[attachment #1: attachment-1.png]", text);
         var blob = Assert.IsType<AttachmentBlob>(Assert.Single(attachments));
+        Assert.Same(blob, Assert.Single(messageAttachments));
         Assert.Equal("AAAA", blob.Data);
         Assert.Equal("image/png", blob.MimeType);
     }
@@ -1333,6 +1338,226 @@ public class CompatibilityTests
         var ex = Assert.Throws<ApiException>(() => AnthropicMapper.BuildChatRequest(req, "claude"));
         Assert.Equal(400, ex.StatusCode);
         Assert.Equal("invalid_request_error", ex.Code);
+    }
+
+    [Fact]
+    public void StreamingTextGuard_ReleasesTextAndHoldsPossibleToolMarkup()
+    {
+        var guard = new StreamingTextGuard(detectToolMarkup: true, stopSequences: null);
+
+        Assert.Equal("I will check", guard.Append("I will check"));
+        Assert.Equal(".\n", guard.Append(".\n<tool"));
+        Assert.Equal(string.Empty, guard.Append("_call id=\"c1\" name=\"x\">{}</tool_call>"));
+        Assert.Equal(string.Empty, guard.Append(" trailing"));
+        Assert.Equal(string.Empty, guard.Complete("I will check."));
+    }
+
+    [Fact]
+    public void StreamingTextGuard_ReleasesHeldPrefixWhenItIsNotMarkup()
+    {
+        var guard = new StreamingTextGuard(detectToolMarkup: true, stopSequences: null);
+
+        Assert.Equal("a ", guard.Append("a <to"));
+        Assert.Equal("<totally fine", guard.Append("tally fine"));
+        Assert.Equal(" end", guard.Complete("a <totally fine end"));
+    }
+
+    [Fact]
+    public void StreamingTextGuard_HoldsWholeResponseJsonUntilCompletion()
+    {
+        var guard = new StreamingTextGuard(detectToolMarkup: true, stopSequences: null);
+
+        Assert.Equal(string.Empty, guard.Append("  "));
+        Assert.Equal(string.Empty, guard.Append("{\"answer\":"));
+        Assert.Equal(string.Empty, guard.Append("42}"));
+        Assert.Equal("{\"answer\":42}", guard.Complete("{\"answer\":42}"));
+    }
+
+    [Fact]
+    public void StreamingTextGuard_HaltsAtStopSequence()
+    {
+        var guard = new StreamingTextGuard(detectToolMarkup: false, stopSequences: ["END"]);
+
+        Assert.Equal("one two ", guard.Append("one two E"));
+        Assert.Equal(string.Empty, guard.Append("ND three"));
+        var truncated = StreamingTextGuard.TruncateAtStopSequence("one two END three", ["END"], out var matched);
+        Assert.Equal("one two ", truncated);
+        Assert.Equal("END", matched);
+        Assert.Equal(string.Empty, guard.Complete(truncated));
+    }
+
+#pragma warning disable MCPSDK001 // History import types are evaluation APIs.
+    [Fact]
+    public void ConversationHistoryBuilder_ImportsPriorTurnsAndSendsFinalUserMessage()
+    {
+        var plan = ConversationHistoryBuilder.TryBuild(
+        [
+            new ChatMessage { Role = "system", Content = "ignored" },
+            new ChatMessage { Role = "user", Content = "weather?" },
+            new ChatMessage
+            {
+                Role = "assistant",
+                Content = "Checking.",
+                ToolCalls = [new CopilotToolCall { ToolCallId = "c1", Name = "get_weather", ArgumentsJson = "{\"city\":\"Berlin\"}" }]
+            },
+            new ChatMessage { Role = "tool", ToolCallId = "c1", Content = "boom", IsError = true },
+            new ChatMessage { Role = "user", Content = "try again" }
+        ]);
+
+        Assert.NotNull(plan);
+        Assert.Equal("try again", plan.FinalUserMessage?.Content);
+        Assert.Collection(
+            plan.History,
+            e => Assert.IsType<HistoryImportConversationEventUserMessage>(e),
+            e =>
+            {
+                var assistant = Assert.IsType<HistoryImportConversationEventAssistantMessage>(e);
+                Assert.Contains(assistant.Data.MessageId, plan.ImportedMessageIds);
+                Assert.Equal("get_weather", Assert.Single(assistant.Data.ToolRequests!).Name);
+            },
+            e => Assert.IsType<HistoryImportConversationEventToolExecutionStart>(e),
+            e =>
+            {
+                var completion = Assert.IsType<HistoryImportConversationEventToolExecutionComplete>(e);
+                Assert.False(completion.Data.Success);
+                Assert.Equal("boom", completion.Data.Error?.Message);
+            });
+    }
+
+    [Fact]
+    public void ConversationHistoryBuilder_ContinuesAfterToolResultsAndMergesAssistantItems()
+    {
+        var plan = ConversationHistoryBuilder.TryBuild(
+        [
+            new ChatMessage { Role = "user", Content = "read both" },
+            new ChatMessage { Role = "assistant", Content = "Reading." },
+            new ChatMessage { Role = "assistant", ToolCalls = [new CopilotToolCall { ToolCallId = "a", Name = "read" }] },
+            new ChatMessage { Role = "assistant", ToolCalls = [new CopilotToolCall { ToolCallId = "b", Name = "read" }] },
+            new ChatMessage { Role = "tool", ToolCallId = "a", Content = "A" },
+            new ChatMessage
+            {
+                Role = "tool",
+                ToolCallId = "b",
+                Content = "B",
+                Attachments = [new AttachmentBlob { Data = "AAAA", MimeType = "image/png", DisplayName = "b.png" }]
+            }
+        ]);
+
+        Assert.NotNull(plan);
+        Assert.Null(plan.FinalUserMessage);
+        var assistant = Assert.Single(plan.History.OfType<HistoryImportConversationEventAssistantMessage>());
+        Assert.Equal("Reading.", assistant.Data.Content);
+        Assert.Equal(2, assistant.Data.ToolRequests!.Count);
+        var imageMessage = Assert.IsType<HistoryImportConversationEventUserMessage>(plan.History[^1]);
+        Assert.Equal("image/png", Assert.Single(imageMessage.Data.Attachments!).MimeType);
+    }
+
+    [Fact]
+    public void ConversationHistoryBuilder_FallsBackForPrefillAndOrphanResults()
+    {
+        Assert.Null(ConversationHistoryBuilder.TryBuild(
+        [
+            new ChatMessage { Role = "user", Content = "hi" },
+            new ChatMessage { Role = "assistant", Content = "Prefill" }
+        ]));
+        Assert.Null(ConversationHistoryBuilder.TryBuild(
+        [
+            new ChatMessage { Role = "user", Content = "hi" },
+            new ChatMessage { Role = "tool", ToolCallId = "missing", Content = "x" }
+        ]));
+    }
+#pragma warning restore MCPSDK001
+
+    [Fact]
+    public void AnthropicMapper_MapsToolResultImagesErrorsDocumentsAndServerTools()
+    {
+        var json = """
+        {"model":"claude","tools":[
+            {"name":"read","input_schema":{"type":"object"}},
+            {"type":"web_search_20250305","name":"web_search","max_uses":3}],
+         "messages":[
+          {"role":"user","content":[{"type":"document","title":"Spec","source":{"type":"text","media_type":"text/plain","data":"Rule 1"}},{"type":"text","text":"Summarize"}]},
+          {"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"read","input":{}}]},
+          {"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":[
+              {"type":"text","text":"failed"},
+              {"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]}]}
+         ]}
+        """;
+        var req = JsonSerializer.Deserialize<AnthropicMessagesRequest>(json)!;
+        var (chat, _) = AnthropicMapper.BuildChatRequest(req, "claude");
+
+        Assert.Equal("read", Assert.Single(chat.Tools).Name);
+        Assert.Contains("<document title=\"Spec\">\nRule 1\n</document>", chat.Messages[0].Content, StringComparison.Ordinal);
+        var toolResult = chat.Messages[2];
+        Assert.Equal("tool", toolResult.Role);
+        Assert.True(toolResult.IsError);
+        Assert.Equal("failed\n[attachment #1: attachment-1.png]", toolResult.Content);
+        Assert.Same(Assert.Single(chat.Attachments), Assert.Single(toolResult.Attachments));
+    }
+
+    [Theory]
+    [InlineData("enabled", 1024, null, "low")]
+    [InlineData("enabled", 10000, null, "medium")]
+    [InlineData("enabled", 31999, null, "high")]
+    [InlineData("enabled", 64000, null, "xhigh")]
+    [InlineData("adaptive", null, null, null)]
+    [InlineData("adaptive", null, "max", "max")]
+    [InlineData("disabled", null, null, null)]
+    public void AnthropicMapper_MapsThinkingToReasoningEffort(string type, int? budget, string? effort, string? expected)
+    {
+        var outputConfig = effort == null ? (JsonElement?)null : JsonSerializer.SerializeToElement(new { effort });
+        var thinking = new AnthropicThinkingConfig { Type = type, BudgetTokens = budget };
+        Assert.Equal(expected, AnthropicMapper.MapReasoningEffort(thinking, outputConfig));
+    }
+
+    [Fact]
+    public void AnthropicMapper_ReportsUsageExclusiveOfCacheAndMapsStopReasons()
+    {
+        var usage = AnthropicMapper.MapUsage(new CopilotUsageInfo { InputTokens = 1000, CacheReadTokens = 700, CacheWriteTokens = 200, OutputTokens = 5 });
+        Assert.Equal(100, usage.InputTokens);
+        Assert.Equal(700, usage.CacheReadInputTokens);
+        Assert.Equal(200, usage.CacheCreationInputTokens);
+
+        Assert.Equal("max_tokens", AnthropicMapper.MapStopReason("length", null, hasToolCalls: true));
+        Assert.Equal("tool_use", AnthropicMapper.MapStopReason("tool_calls", null, hasToolCalls: true));
+        Assert.Equal("refusal", AnthropicMapper.MapStopReason("content_filter", null, hasToolCalls: false));
+        Assert.Equal("stop_sequence", AnthropicMapper.MapStopReason("stop", "END", hasToolCalls: false));
+        Assert.Equal("end_turn", AnthropicMapper.MapStopReason("stop", null, hasToolCalls: false));
+    }
+
+    [Fact]
+    public void CopilotBackend_MapsFinishReasons()
+    {
+        Assert.Equal("length", CopilotSdkBackend.MapStopReason("length", hasToolCalls: true));
+        Assert.Equal("tool_calls", CopilotSdkBackend.MapStopReason("tool_calls", hasToolCalls: true));
+        Assert.Equal("content_filter", CopilotSdkBackend.MapStopReason("content_filter", hasToolCalls: false));
+        Assert.Equal("stop", CopilotSdkBackend.MapStopReason(null, hasToolCalls: false));
+    }
+
+    [Fact]
+    public void ModelRequestNormalizer_ClampsReasoningEffortAndOutputLimit()
+    {
+        var model = new Model
+        {
+            Id = "m",
+            SupportedReasoningEfforts = ["low", "medium", "high"],
+            Capabilities = new ModelCapabilities
+            {
+                Supports = new ModelCapabilitiesSupports { ReasoningEffort = true },
+                Limits = new ModelCapabilitiesLimits { MaxOutputTokens = 8192 }
+            }
+        };
+        var request = new CopilotChatRequest
+        {
+            ReasoningEffort = "xhigh",
+            SamplingHints = new SamplingHints { MaxTokens = 32000 }
+        };
+
+        ModelRequestNormalizer.Apply(request, model);
+
+        Assert.Equal("high", request.ReasoningEffort);
+        Assert.Equal(8192, request.SamplingHints.MaxTokens);
+        Assert.Null(ModelRequestNormalizer.NormalizeReasoningEffort("high", new Model { Id = "plain" }));
     }
 
     private sealed class FakeBackend : ICopilotBackend

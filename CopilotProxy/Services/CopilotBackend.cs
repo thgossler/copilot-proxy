@@ -17,6 +17,8 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
     private readonly CopilotClient _client;
     private readonly ProxyOptions _options;
     private readonly ILogger<CopilotSdkBackend> _logger;
+    // Some models enforce a minimum output limit and reject lower overrides; those fall back to prompt guidance.
+    private readonly ConcurrentDictionary<string, bool> _outputLimitRejectedModels = new(StringComparer.OrdinalIgnoreCase);
 
     public CopilotSdkBackend(ProxyOptions options, ILogger<CopilotSdkBackend> logger)
     {
@@ -102,6 +104,24 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
         IProgress<string>? reasoningStream,
         CancellationToken cancellationToken)
     {
+        try
+        {
+            return await ChatCoreAsync(request, textStream, toolDeltaStream, reasoningStream, applyOutputLimit: true, cancellationToken);
+        }
+        catch (OutputLimitRejectedException)
+        {
+            return await ChatCoreAsync(request, textStream, toolDeltaStream, reasoningStream, applyOutputLimit: false, cancellationToken);
+        }
+    }
+
+    private async Task<CopilotChatResult> ChatCoreAsync(
+        CopilotChatRequest request,
+        IProgress<string>? textStream,
+        IProgress<CopilotToolCallDelta>? toolDeltaStream,
+        IProgress<string>? reasoningStream,
+        bool applyOutputLimit,
+        CancellationToken cancellationToken)
+    {
         CopilotRuntimeConfiguration.EnforceAutoStartPolicy(_client, _options.Copilot.AutoStart);
         var model = request.Model ?? DefaultModel;
         if (string.IsNullOrWhiteSpace(model))
@@ -115,12 +135,25 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
             throw new ApiException(404, "model_not_found", "No Copilot model available. Specify --model or set a default model.");
         }
 
+        var outputLimit = applyOutputLimit && !_outputLimitRejectedModels.ContainsKey(model)
+            ? request.SamplingHints.MaxTokens is > 0 ? request.SamplingHints.MaxTokens : null
+            : null;
+        var promptSampling = outputLimit == null
+            ? request.SamplingHints
+            : new SamplingHints
+            {
+                Temperature = request.SamplingHints.Temperature,
+                TopP = request.SamplingHints.TopP,
+                Stop = request.SamplingHints.Stop,
+                Seed = request.SamplingHints.Seed
+            };
+
         var systemContent = SystemMessageBuilder.Build(
             request.SystemMessages,
             request.Tools,
             request.ToolChoice,
             request.ResponseFormat,
-            request.SamplingHints);
+            promptSampling);
 
         var clientTools = CopilotRuntimeConfiguration.BuildClientToolDeclarations(request.Tools);
         var providerConfig = CopilotRuntimeConfiguration.BuildProviderConfig(_options.Byok);
@@ -132,12 +165,21 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
             Inference = new SessionInferenceOptions
             {
                 Providers = providerConfig == null ? null : [providerConfig],
-                DefaultProvider = providerConfig?.Name
+                DefaultProvider = providerConfig?.Name,
+                AllowMultipleToolCalls = request.AllowParallelToolCalls,
+                Capabilities = outputLimit == null
+                    ? null
+                    : new ModelCapabilitiesOverride
+                    {
+                        Limits = new ModelCapabilitiesOverrideLimits { MaxOutputTokens = outputLimit }
+                    }
             },
             Tools = new SessionToolOptions
             {
                 Definitions = clientTools,
-                AvailableTools = CopilotRuntimeConfiguration.BuildAvailableTools(request.Tools, request.ToolChoice)
+                AvailableTools = CopilotRuntimeConfiguration.BuildAvailableTools(request.Tools, request.ToolChoice),
+                // Deferring client tools behind the runtime's tool search would hide them from the model.
+                Search = new ToolSearchConfig { Enabled = false }
             },
             Permissions = new SessionPermissionOptions
             {
@@ -162,14 +204,12 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
         }
 #pragma warning restore MCPSDK001
 
-        if (!string.IsNullOrWhiteSpace(systemContent))
+        // The client owns the system prompt; Copilot's agent prompt would describe tools and an environment the client does not have.
+        sessionConfig.SystemMessage = new SystemMessageConfig
         {
-            sessionConfig.SystemMessage = new SystemMessageConfig
-            {
-                Mode = SystemMessageMode.Append,
-                Content = systemContent
-            };
-        }
+            Mode = SystemMessageMode.Replace,
+            Content = systemContent
+        };
 
         if (!string.IsNullOrWhiteSpace(request.ReasoningEffort))
         {
@@ -179,27 +219,20 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
         var session = await _client.CreateSessionAsync(sessionConfig, cancellationToken);
         await using var sessionCleanup = new EphemeralSessionCleanup(_client, session, _logger);
 
-        var prompt = PromptBuilder.BuildPrompt(request.Messages);
-        var messageOptions = new MessageOptions
-        {
-            Prompt = prompt,
-            Mode = request.Mode,
-            Attachments = request.Attachments.Count == 0 ? null : request.Attachments,
-            RequestHeaders = request.RequestHeaders.Count == 0 ? null : request.RequestHeaders
-        };
+        var requestHeaders = request.RequestHeaders.Count == 0 ? null : request.RequestHeaders;
+        var plan = await ImportConversationAsync(session, request.Messages, cancellationToken);
 
         var textBuilder = new StringBuilder();
         var reasoningBuilder = new StringBuilder();
-        var deferTextStreaming = textStream != null &&
-            (request.Tools.Count > 0 || !string.IsNullOrWhiteSpace(request.ReasoningEffort));
+        var textGuard = new StreamingTextGuard(request.Tools.Count > 0, request.SamplingHints.Stop);
         string? reasoningId = null;
+        string? finishReason = null;
         var toolCalls = new ConcurrentQueue<CopilotToolCall>();
         var finalToolCallIds = new HashSet<string>(StringComparer.Ordinal);
         var reportedToolCallIds = new HashSet<string>(StringComparer.Ordinal);
         var toolArgumentBuffers = new Dictionary<string, StringBuilder>(StringComparer.Ordinal);
         var emittedToolArgumentBuffers = new Dictionary<string, StringBuilder>(StringComparer.Ordinal);
         var toolNames = new Dictionary<string, string>(StringComparer.Ordinal);
-        var streamedTextLength = 0;
         var streamedReasoningLength = 0;
         CopilotUsageInfo? usage = null;
         SessionErrorData? sessionError = null;
@@ -241,11 +274,15 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
             switch (evt)
             {
                 case AssistantMessageDeltaEvent delta when !string.IsNullOrEmpty(delta.Data.DeltaContent):
-                    lock (textBuilder) { textBuilder.Append(delta.Data.DeltaContent); }
-                    if (!deferTextStreaming)
+                    string releasable;
+                    lock (textBuilder)
                     {
-                        textStream?.Report(delta.Data.DeltaContent!);
-                        Interlocked.Add(ref streamedTextLength, delta.Data.DeltaContent!.Length);
+                        textBuilder.Append(delta.Data.DeltaContent);
+                        releasable = textGuard.Append(delta.Data.DeltaContent!);
+                    }
+                    if (releasable.Length > 0)
+                    {
+                        textStream?.Report(releasable);
                     }
                     break;
                 case AssistantReasoningDeltaEvent rdelta when !string.IsNullOrEmpty(rdelta.Data.DeltaContent):
@@ -266,7 +303,7 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
                     {
                         toolNames[toolCallId] = toolDelta.Data.ToolName;
                     }
-                    if (!deferTextStreaming && toolNames.TryGetValue(toolCallId, out var toolName))
+                    if (toolNames.TryGetValue(toolCallId, out var toolName))
                     {
                         var emittedLength = emittedToolArgumentBuffers.TryGetValue(toolCallId, out var emitted)
                             ? emitted.Length
@@ -287,7 +324,7 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
                         target.Append(pendingArguments);
                     }
                     break;
-                case AssistantMessageEvent message:
+                case AssistantMessageEvent message when plan?.ImportedMessageIds.Contains(message.Data.MessageId ?? string.Empty) != true:
                     if (!string.IsNullOrEmpty(message.Data.Content))
                     {
                         lock (textBuilder)
@@ -304,10 +341,7 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
                         if (finalToolCallIds.Add(toolCall.ToolCallId))
                         {
                             toolCalls.Enqueue(toolCall);
-                            if (!deferTextStreaming)
-                            {
-                                ReportToolCall(toolCall);
-                            }
+                            ReportToolCall(toolCall);
                         }
                     }
                     break;
@@ -337,6 +371,14 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
                         CacheWriteTokens = (int?)usageEvt.Data.CacheWriteTokens ?? 0,
                         ReasoningTokens = (int?)usageEvt.Data.ReasoningTokens ?? 0
                     };
+                    finishReason = usageEvt.Data.FinishReason;
+                    _logger.LogDebug(
+                        "Model call usage: model={Model} finish={FinishReason} maxOutput={MaxOutputTokens} maxPrompt={MaxPromptTokens} initiator={Initiator}",
+                        usageEvt.Data.Model,
+                        usageEvt.Data.FinishReason,
+                        usageEvt.Data.MaxOutputTokens,
+                        usageEvt.Data.MaxPromptTokens,
+                        usageEvt.Data.Initiator);
                     break;
                 case SessionErrorEvent err:
                     sessionError = err.Data;
@@ -352,9 +394,44 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
             }
         });
 
+        // One API request maps to exactly one model call; the runtime would otherwise auto-continue truncated output.
+        const int maxModelTurns = 1;
         try
         {
-            await session.SendAsync(messageOptions, cancellationToken);
+            if (plan == null)
+            {
+                await session.SendAsync(new MessageOptions
+                {
+                    Prompt = PromptBuilder.BuildPrompt(request.Messages),
+                    Mode = request.Mode,
+                    Attachments = request.Attachments.Count == 0 ? null : request.Attachments,
+                    RequestHeaders = requestHeaders,
+                    MaxToolTurns = maxModelTurns
+                }, cancellationToken);
+            }
+            else if (plan.FinalUserMessage is { } finalUser)
+            {
+                await session.SendAsync(new MessageOptions
+                {
+                    Prompt = finalUser.Content,
+                    Mode = request.Mode,
+                    Attachments = finalUser.Attachments.Count == 0 ? null : finalUser.Attachments,
+                    RequestHeaders = requestHeaders,
+                    MaxToolTurns = maxModelTurns
+                }, cancellationToken);
+            }
+            else
+            {
+                // The conversation ends with tool results: continue the turn over the imported history.
+#pragma warning disable MCPSDK001 // An empty batch is the SDK path for continuing over imported history.
+                await session.Rpc.SendMessagesAsync(new SendMessagesRequest
+                {
+                    Messages = [],
+                    RequestHeaders = requestHeaders,
+                    MaxToolTurns = maxModelTurns
+                }, cancellationToken);
+#pragma warning restore MCPSDK001
+            }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -364,8 +441,21 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
         using var registration = cancellationToken.Register(() => completion.TrySetCanceled(cancellationToken));
         await completion.Task;
 
+        if (sessionError?.Message?.Contains("maxToolTurns", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            // The single permitted model call completed (typically truncated); its output is the response.
+            sessionError = null;
+        }
+
         if (sessionError != null)
         {
+            if (outputLimit != null &&
+                sessionError.Message?.Contains("advertised maximum", StringComparison.OrdinalIgnoreCase) == true &&
+                textBuilder.Length == 0 && reasoningBuilder.Length == 0 && toolCalls.IsEmpty)
+            {
+                _outputLimitRejectedModels[model] = true;
+                throw new OutputLimitRejectedException();
+            }
             var status = (int?)sessionError.StatusCode ?? 502;
             throw new ApiException(status, "upstream_error", sessionError.Message ?? "Copilot session error", "api_error");
         }
@@ -383,10 +473,7 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
                 if (finalToolCallIds.Add(parsedToolCall.ToolCallId))
                 {
                     toolCalls.Enqueue(parsedToolCall);
-                    if (!deferTextStreaming)
-                    {
-                        ReportToolCall(parsedToolCall);
-                    }
+                    ReportToolCall(parsedToolCall);
                 }
             }
         }
@@ -404,12 +491,11 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
                 };
                 finalToolCallIds.Add(toolCallId);
                 toolCalls.Enqueue(streamedToolCall);
-                if (!deferTextStreaming)
-                {
-                    ReportToolCall(streamedToolCall);
-                }
+                ReportToolCall(streamedToolCall);
             }
         }
+
+        content = StreamingTextGuard.TruncateAtStopSequence(content, request.SamplingHints.Stop, out var stopSequence);
 
         var normalizedToolCalls = toolCalls.DistinctBy(t => t.ToolCallId).ToList();
         var reasoningContent = reasoningBuilder.ToString();
@@ -417,15 +503,13 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
         {
             reasoningStream.Report(reasoningContent);
         }
-        if (textStream != null && (deferTextStreaming || streamedTextLength == 0) && !string.IsNullOrEmpty(content))
+        if (textStream != null)
         {
-            textStream.Report(content);
-        }
-        if (deferTextStreaming)
-        {
-            foreach (var toolCall in normalizedToolCalls)
+            string remainder;
+            lock (textBuilder) { remainder = textGuard.Complete(content); }
+            if (remainder.Length > 0)
             {
-                ReportToolCall(toolCall);
+                textStream.Report(remainder);
             }
         }
 
@@ -437,8 +521,50 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
             ReasoningId = reasoningId,
             ToolCalls = normalizedToolCalls,
             Usage = usage,
-            StopReason = normalizedToolCalls.Count > 0 ? "tool_calls" : "stop"
+            StopReason = MapStopReason(finishReason, normalizedToolCalls.Count > 0),
+            StopSequence = stopSequence
         };
+    }
+
+    /// <summary>
+    /// Imports prior turns as native session history. Returns null when the request must fall back to a flattened transcript.
+    /// </summary>
+    private async Task<ConversationPlan?> ImportConversationAsync(
+        CopilotSession session,
+        IReadOnlyList<ChatMessage> messages,
+        CancellationToken cancellationToken)
+    {
+        if (!_options.Copilot.NativeHistory)
+        {
+            return null;
+        }
+
+        var plan = ConversationHistoryBuilder.TryBuild(messages);
+        if (plan == null || plan.History.Count == 0)
+        {
+            return plan;
+        }
+
+        try
+        {
+#pragma warning disable MCPSDK001 // History import is the only SDK path for native multi-turn replay.
+            await session.Rpc.History.ImportConversationAsync(plan.History, cancellationToken);
+#pragma warning restore MCPSDK001
+            return plan;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Native conversation import failed; falling back to a flattened transcript.");
+            return null;
+        }
+    }
+
+    internal static string MapStopReason(string? finishReason, bool hasToolCalls)
+    {
+        if (string.Equals(finishReason, "length", StringComparison.OrdinalIgnoreCase)) return "length";
+        if (hasToolCalls) return "tool_calls";
+        if (string.Equals(finishReason, "content_filter", StringComparison.OrdinalIgnoreCase)) return "content_filter";
+        return "stop";
     }
 
     public async ValueTask DisposeAsync()
@@ -446,4 +572,6 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
         try { await StopAsync(); } catch { /* ignore */ }
         _client.Dispose();
     }
+
+    private sealed class OutputLimitRejectedException : Exception;
 }
