@@ -34,6 +34,7 @@ internal sealed class LinuxUserServicePlatform : IProxyServicePlatform
         {
             File.Delete(UnitPath);
         }
+        File.Delete(ProxyServicePaths.ReauthenticationPromptPath);
         await SystemctlAsync(["daemon-reload"], cancellationToken);
         if (result.ExitCode != 0 && !result.Error.Contains("not loaded", StringComparison.OrdinalIgnoreCase))
         {

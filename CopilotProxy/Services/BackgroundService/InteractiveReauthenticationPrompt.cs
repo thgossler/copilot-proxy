@@ -11,6 +11,7 @@ namespace CopilotProxy.Services.BackgroundService;
 /// </summary>
 internal sealed class InteractiveReauthenticationPrompt
 {
+    private static readonly TimeSpan PromptCooldown = TimeSpan.FromMinutes(10);
     private readonly ILogger _logger;
     private readonly ProxyOptions _options;
     private DateTimeOffset _nextAllowedPrompt = DateTimeOffset.MinValue;
@@ -24,6 +25,12 @@ internal sealed class InteractiveReauthenticationPrompt
     public async Task RequestAsync(CancellationToken cancellationToken)
     {
         var now = DateTimeOffset.UtcNow;
+        var persistedNextPrompt = ReadPersistedNextPrompt();
+        if (persistedNextPrompt > _nextAllowedPrompt)
+        {
+            _nextAllowedPrompt = persistedNextPrompt;
+        }
+
         if (now < _nextAllowedPrompt)
         {
             return;
@@ -45,7 +52,13 @@ internal sealed class InteractiveReauthenticationPrompt
             return;
         }
 
-        _nextAllowedPrompt = now.AddMinutes(10);
+        if (!TryReservePrompt(ProxyServicePaths.ReauthenticationPromptPath, now))
+        {
+            _nextAllowedPrompt = ReadPersistedNextPrompt();
+            return;
+        }
+
+        _nextAllowedPrompt = now.Add(PromptCooldown);
         var launch = ServiceLaunchCommand.ForCurrentProcess([
             "service",
             "reauth",
@@ -58,6 +71,44 @@ internal sealed class InteractiveReauthenticationPrompt
             _logger.LogWarning(
                 "Copilot Proxy needs re-authentication. Open a terminal and run: {Command}",
                 launch.ToDisplayString());
+        }
+    }
+
+    internal static bool TryReservePrompt(string path, DateTimeOffset now)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            using var stream = new FileStream(
+                path,
+                FileMode.OpenOrCreate,
+                FileAccess.ReadWrite,
+                FileShare.None);
+            using var reader = new StreamReader(stream, leaveOpen: true);
+            var persisted = reader.ReadToEnd().Trim();
+            var nextPrompt = long.TryParse(persisted, out var persistedTicks)
+                ? new DateTimeOffset(persistedTicks, TimeSpan.Zero)
+                : DateTimeOffset.MinValue;
+            if (now < nextPrompt)
+            {
+                return false;
+            }
+
+            stream.Position = 0;
+            stream.SetLength(0);
+            using var writer = new StreamWriter(stream, leaveOpen: true);
+            writer.Write(now.Add(PromptCooldown).Ticks);
+            writer.Flush();
+            stream.Flush(flushToDisk: true);
+            return true;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
         }
     }
 
@@ -156,6 +207,29 @@ internal sealed class InteractiveReauthenticationPrompt
         }
 
         return false;
+    }
+
+    private DateTimeOffset ReadPersistedNextPrompt()
+    {
+        try
+        {
+            var path = ProxyServicePaths.ReauthenticationPromptPath;
+            if (File.Exists(path) &&
+                long.TryParse(File.ReadAllText(path).Trim(), out var ticks))
+            {
+                return new DateTimeOffset(ticks, TimeSpan.Zero);
+            }
+        }
+        catch (IOException exception)
+        {
+            _logger.LogDebug(exception, "Could not read the persisted re-authentication prompt cooldown.");
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            _logger.LogDebug(exception, "Could not read the persisted re-authentication prompt cooldown.");
+        }
+
+        return DateTimeOffset.MinValue;
     }
 
     private static bool Start(string executable, IReadOnlyList<string> arguments)

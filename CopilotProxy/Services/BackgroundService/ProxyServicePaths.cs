@@ -17,9 +17,14 @@ internal static class ProxyServicePaths
     public static string ConfigurationPath => Path.Combine(DirectoryPath, "service-options.json");
     public static string StandardOutputPath => Path.Combine(DirectoryPath, "stdout.log");
     public static string StandardErrorPath => Path.Combine(DirectoryPath, "stderr.log");
+    public static string WindowsLauncherScriptPath => Path.Combine(DirectoryPath, "launch-hidden.vbs");
+    public static string ServiceProcessPath => Path.Combine(DirectoryPath, "service-process.txt");
+    public static string ServiceStopRequestPath => Path.Combine(DirectoryPath, "stop-request.txt");
     public static string ReauthenticationScriptPath => Path.Combine(
         DirectoryPath,
         OperatingSystem.IsWindows() ? "reauth.cmd" : "reauth.sh");
+    public static string ReauthenticationPromptPath =>
+        Path.Combine(DirectoryPath, "reauth-prompt.txt");
 
     public static void EnsureDirectory()
     {

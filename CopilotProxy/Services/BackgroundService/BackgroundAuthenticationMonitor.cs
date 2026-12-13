@@ -13,18 +13,31 @@ internal sealed class BackgroundAuthenticationMonitor : IAsyncDisposable
     private readonly ICopilotBackend _backend;
     private readonly ProxyOptions _options;
     private readonly ILogger _logger;
-    private readonly InteractiveReauthenticationPrompt _prompt;
+    private readonly Func<CancellationToken, Task> _requestReauthenticationAsync;
     private Task? _monitorTask;
 
     public BackgroundAuthenticationMonitor(
         ICopilotBackend backend,
         ProxyOptions options,
         ILogger logger)
+        : this(
+            backend,
+            options,
+            logger,
+            new InteractiveReauthenticationPrompt(options, logger).RequestAsync)
+    {
+    }
+
+    internal BackgroundAuthenticationMonitor(
+        ICopilotBackend backend,
+        ProxyOptions options,
+        ILogger logger,
+        Func<CancellationToken, Task> requestReauthenticationAsync)
     {
         _backend = backend;
         _options = options;
         _logger = logger;
-        _prompt = new InteractiveReauthenticationPrompt(options, logger);
+        _requestReauthenticationAsync = requestReauthenticationAsync;
     }
 
     public void Start(CancellationToken cancellationToken)
@@ -65,7 +78,7 @@ internal sealed class BackgroundAuthenticationMonitor : IAsyncDisposable
                     _logger.LogWarning(
                         "Copilot authentication is unavailable: {Status}. Re-authentication is required.",
                         status.StatusMessage ?? "not authenticated");
-                    await _prompt.RequestAsync(cancellationToken);
+                    await _requestReauthenticationAsync(cancellationToken);
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -80,7 +93,7 @@ internal sealed class BackgroundAuthenticationMonitor : IAsyncDisposable
                     _logger.LogWarning(
                         exception,
                         "Copilot authentication health checks have failed repeatedly; prompting for re-authentication.");
-                    await _prompt.RequestAsync(cancellationToken);
+                    await _requestReauthenticationAsync(cancellationToken);
                     consecutiveFailures = 0;
                 }
                 else

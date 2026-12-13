@@ -30,6 +30,7 @@ internal sealed class MacUserServicePlatform : IProxyServicePlatform
     {
         await ServiceProcessRunner.RunAsync("launchctl", ["unload", PlistPath], cancellationToken, ignoreExitCode: true);
         File.Delete(PlistPath);
+        File.Delete(ProxyServicePaths.ReauthenticationPromptPath);
     }
 
     public async Task StartAsync(CancellationToken cancellationToken)

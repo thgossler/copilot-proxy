@@ -18,6 +18,10 @@ internal static class ProxyHost
 {
     public static async Task RunAsync(ProxyOptions options, CancellationToken cancellationToken)
     {
+        using var serviceCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var serviceStopMonitor = CreateServiceStopMonitor(options, serviceCancellation);
+        cancellationToken = serviceCancellation.Token;
+
         if (options.Tls.Enabled)
         {
             await TlsCertificateProvider.TrustDeveloperCertificateAsync(options, cancellationToken);
@@ -56,6 +60,7 @@ internal static class ProxyHost
                 options.Host);
         }
 
+        var reauthenticationPrompt = new InteractiveReauthenticationPrompt(options, logger);
         try
         {
             await StartBackendAsync(backend, logger, cancellationToken);
@@ -75,20 +80,22 @@ internal static class ProxyHost
         }
         catch (Exception exception)
         {
-            if (options.Service.Managed &&
-                !options.Byok.IsConfigured &&
-                !options.GitHubEnterpriseServer.IsConfigured)
+            if (!ShouldKeepManagedServiceAlive(options))
             {
-                logger.LogWarning(
-                    exception,
-                    "Copilot Proxy could not start its managed Copilot runtime; requesting interactive re-authentication.");
-                await new InteractiveReauthenticationPrompt(options, logger).RequestAsync(cancellationToken);
+                throw;
             }
 
-            throw;
+            logger.LogWarning(
+                exception,
+                "Copilot Proxy could not start its managed Copilot runtime; keeping the service available while interactive re-authentication completes.");
+            await reauthenticationPrompt.RequestAsync(cancellationToken);
         }
 
-        await using var authenticationMonitor = new BackgroundAuthenticationMonitor(backend, options, logger);
+        await using var authenticationMonitor = new BackgroundAuthenticationMonitor(
+            backend,
+            options,
+            logger,
+            reauthenticationPrompt.RequestAsync);
         authenticationMonitor.Start(cancellationToken);
         ConfigureMiddleware(app, logger);
         ConfigureEndpoints(app);
@@ -113,6 +120,32 @@ internal static class ProxyHost
         {
             await StopBackendAsync(backend, logger);
         }
+    }
+
+    internal static bool ShouldKeepManagedServiceAlive(ProxyOptions options) =>
+        options.Service.Managed &&
+        !options.Byok.IsConfigured &&
+        !options.GitHubEnterpriseServer.IsConfigured;
+
+    internal static Timer? CreateServiceStopMonitor(
+        ProxyOptions options,
+        CancellationTokenSource serviceCancellation)
+    {
+        if (!OperatingSystem.IsWindows() || !options.Service.Managed)
+        {
+            return null;
+        }
+
+        return new Timer(_ =>
+        {
+            if (!File.Exists(ProxyServicePaths.ServiceStopRequestPath))
+            {
+                return;
+            }
+
+            File.Delete(ProxyServicePaths.ServiceStopRequestPath);
+            serviceCancellation.Cancel();
+        }, null, TimeSpan.Zero, TimeSpan.FromMilliseconds(250));
     }
 
     internal static bool IsLoopbackHost(string? host)

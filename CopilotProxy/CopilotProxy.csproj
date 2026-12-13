@@ -24,4 +24,15 @@
     <PackageReference Include="System.CommandLine" Version="3.0.1" />
   </ItemGroup>
 
+  <Target Name="CopyCompleteCopilotRuntimeToPublish"
+          AfterTargets="Publish"
+          Condition="'$(RuntimeIdentifier)' != '' and Exists('$(OutDir)runtimes/$(RuntimeIdentifier)/native')">
+    <ItemGroup>
+      <_CompleteCopilotRuntime Include="$(OutDir)runtimes/$(RuntimeIdentifier)/native/**/*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_CompleteCopilotRuntime)"
+          DestinationFiles="@(_CompleteCopilotRuntime->'$(PublishDir)runtimes/$(RuntimeIdentifier)/native/%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
+  </Target>
+
 </Project>

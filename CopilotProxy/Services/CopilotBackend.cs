@@ -3,6 +3,7 @@
 
 using System.Collections.Concurrent;
 using System.Text;
+using CopilotProxy.Services.BackgroundService;
 using Microsoft.Copilot;
 using Microsoft.Copilot.Rpc;
 using Microsoft.Extensions.Logging;
@@ -17,6 +18,8 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
     private readonly CopilotClient _client;
     private readonly ProxyOptions _options;
     private readonly ILogger<CopilotSdkBackend> _logger;
+    private readonly OwnedCopilotRuntimeProcesses _ownedRuntimeProcesses = new();
+    private WindowsServiceProcessJob? _processJob;
     // Some models enforce a minimum output limit and reject lower overrides; those fall back to prompt guidance.
     private readonly ConcurrentDictionary<string, bool> _outputLimitRejectedModels = new(StringComparer.OrdinalIgnoreCase);
 
@@ -24,6 +27,10 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
     {
         _options = options;
         _logger = logger;
+        if (OperatingSystem.IsWindows() && options.Service.Managed)
+        {
+            _processJob = new WindowsServiceProcessJob();
+        }
         _client = new CopilotClient(CopilotRuntimeConfiguration.BuildClientOptions(options, logger));
         DefaultModel = options.DefaultModel;
     }
@@ -33,13 +40,28 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         _logger.LogInformation("Starting Copilot SDK client");
-        await _client.StartAsync(cancellationToken);
+        _ownedRuntimeProcesses.CaptureBaseline();
+        try
+        {
+            await _client.StartAsync(cancellationToken);
+        }
+        finally
+        {
+            _ownedRuntimeProcesses.CaptureStartedProcesses();
+        }
     }
 
     public async Task StopAsync()
     {
         _logger.LogInformation("Stopping Copilot SDK client");
-        await _client.StopAsync();
+        try
+        {
+            await _client.StopAsync();
+        }
+        finally
+        {
+            _ownedRuntimeProcesses.StopOwnedProcesses();
+        }
     }
 
     public async Task<CopilotAuthenticationStatus> GetAuthenticationStatusAsync(
@@ -571,6 +593,8 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
     {
         try { await StopAsync(); } catch { /* ignore */ }
         _client.Dispose();
+        _ownedRuntimeProcesses.Dispose();
+        GC.KeepAlive(_processJob);
     }
 
     private sealed class OutputLimitRejectedException : Exception;

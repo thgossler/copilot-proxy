@@ -80,7 +80,22 @@ internal static class ProxyServiceCommand
         {
             var options = await ProxyServiceManager.LoadAsync(parseResult.GetValue(config), cancellationToken);
             options.Service.Managed = true;
-            await ProxyHost.RunAsync(options, cancellationToken);
+            if (OperatingSystem.IsWindows())
+            {
+                WindowsUserServicePlatform.WriteCurrentProcessMarker();
+            }
+
+            try
+            {
+                await ProxyHost.RunAsync(options, cancellationToken);
+            }
+            finally
+            {
+                if (OperatingSystem.IsWindows())
+                {
+                    WindowsUserServicePlatform.ClearCurrentProcessMarker();
+                }
+            }
         });
         return command;
     }

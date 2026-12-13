@@ -662,10 +662,91 @@ public class CompatibilityTests
 
         Assert.Contains("LogonTrigger", names);
         Assert.Contains("RestartOnFailure", names);
-        Assert.Contains("CopilotProxy.exe", taskXml, StringComparison.Ordinal);
+        Assert.Contains("wscript.exe", taskXml, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("launch-hidden.vbs", taskXml, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("C:\\Tools", taskXml, StringComparison.Ordinal);
         Assert.Contains("PT1M", taskXml, StringComparison.Ordinal);
         Assert.Contains("999", taskXml, StringComparison.Ordinal);
+
+        var launcher = WindowsUserServicePlatform.CreateHiddenLauncherScript(launch);
+        Assert.Contains("CopilotProxy.exe", launcher, StringComparison.Ordinal);
+        Assert.Contains("service", launcher, StringComparison.Ordinal);
+        Assert.Contains(", 0, True", launcher, StringComparison.Ordinal);
+        Assert.DoesNotContain("copilot-proxy login", launcher, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ManagedGitHubComService_KeepsRunningAfterBackendStartupFailure()
+    {
+        var options = new ProxyOptions
+        {
+            Service = new ProxyServiceOptions { Managed = true }
+        };
+
+        Assert.True(ProxyHost.ShouldKeepManagedServiceAlive(options));
+
+        options.Service.Managed = false;
+        Assert.False(ProxyHost.ShouldKeepManagedServiceAlive(options));
+
+        options.Service.Managed = true;
+        options.Byok.Type = "openai";
+        Assert.False(ProxyHost.ShouldKeepManagedServiceAlive(options));
+
+        options.Byok.Type = null;
+        options.GitHubEnterpriseServer.Host = "tenant.ghe.com";
+        options.GitHubEnterpriseServer.Token = "token";
+        Assert.False(ProxyHost.ShouldKeepManagedServiceAlive(options));
+    }
+
+    [Fact]
+    public void OwnedRuntimeCleanup_ExcludesProcessesThatPredatedTheProxy()
+    {
+        var runtimeDirectory = Path.Combine(Path.GetTempPath(), "copilot-proxy-runtime");
+        var executablePath = Path.Combine(runtimeDirectory, "copilot-runtime");
+        var preexisting = new OwnedCopilotRuntimeProcesses.ProcessIdentity(42, 100);
+        var newlyStarted = new OwnedCopilotRuntimeProcesses.ProcessIdentity(43, 101);
+        var baseline = new HashSet<OwnedCopilotRuntimeProcesses.ProcessIdentity> { preexisting };
+
+        Assert.False(OwnedCopilotRuntimeProcesses.IsOwnedRuntime(
+            executablePath,
+            preexisting,
+            runtimeDirectory,
+            baseline));
+        Assert.True(OwnedCopilotRuntimeProcesses.IsOwnedRuntime(
+            executablePath,
+            newlyStarted,
+            runtimeDirectory,
+            baseline));
+        Assert.False(OwnedCopilotRuntimeProcesses.IsOwnedRuntime(
+            Path.Combine(runtimeDirectory, "unrelated.exe"),
+            newlyStarted,
+            runtimeDirectory,
+            baseline));
+        Assert.False(OwnedCopilotRuntimeProcesses.IsOwnedRuntime(
+            Path.Combine(Path.GetTempPath(), "elsewhere", "copilot-runtime"),
+            newlyStarted,
+            runtimeDirectory,
+            baseline));
+    }
+
+    [Fact]
+    public void ReauthenticationPromptCooldown_IsSharedAcrossProcesses()
+    {
+        var directory = Directory.CreateTempSubdirectory("copilot-proxy-reauth-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "reauth-prompt.txt");
+            var firstAttempt = DateTimeOffset.UtcNow;
+
+            Assert.True(InteractiveReauthenticationPrompt.TryReservePrompt(path, firstAttempt));
+            Assert.False(InteractiveReauthenticationPrompt.TryReservePrompt(path, firstAttempt.AddSeconds(1)));
+            Assert.False(InteractiveReauthenticationPrompt.TryReservePrompt(path, firstAttempt.AddMinutes(9)));
+            Assert.True(InteractiveReauthenticationPrompt.TryReservePrompt(path, firstAttempt.AddMinutes(10)));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
     }
 
     [Fact]
@@ -726,6 +807,34 @@ public class CompatibilityTests
         Assert.DoesNotContain("COPILOT_PROXY_ACCESS_KEY", unix, StringComparison.Ordinal);
         Assert.Contains("sign-in refresh", windows, StringComparison.Ordinal);
         Assert.Contains("service-options.json", windows, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AuthenticationMonitor_RequestsReauthenticationWhenTokenExpires()
+    {
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var backend = new FakeBackend { IsAuthenticated = false };
+        var options = new ProxyOptions
+        {
+            Service = new ProxyServiceOptions { Managed = true, AuthenticationCheckMinutes = 1 }
+        };
+        var requested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var monitor = new BackgroundAuthenticationMonitor(
+            backend,
+            options,
+            NullLogger.Instance,
+            _ =>
+            {
+                requested.TrySetResult();
+                return Task.CompletedTask;
+            });
+
+        monitor.Start(cancellation.Token);
+        await requested.Task.WaitAsync(cancellation.Token);
+        cancellation.Cancel();
+        await monitor.DisposeAsync();
+
+        Assert.Equal(1, backend.AuthenticationStatusChecks);
     }
 
     [Fact]
@@ -1564,11 +1673,20 @@ public class CompatibilityTests
     {
         public string? DefaultModel { get; set; }
         public List<Model> Models { get; } = new();
+        public bool IsAuthenticated { get; set; } = true;
+        public int AuthenticationStatusChecks { get; private set; }
 
         public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
         public Task StopAsync() => Task.CompletedTask;
-        public Task<CopilotAuthenticationStatus> GetAuthenticationStatusAsync(CancellationToken cancellationToken) =>
-            Task.FromResult(new CopilotAuthenticationStatus(true, "github.com", "test", "authenticated"));
+        public Task<CopilotAuthenticationStatus> GetAuthenticationStatusAsync(CancellationToken cancellationToken)
+        {
+            AuthenticationStatusChecks++;
+            return Task.FromResult(new CopilotAuthenticationStatus(
+                IsAuthenticated,
+                "github.com",
+                IsAuthenticated ? "test" : null,
+                IsAuthenticated ? "authenticated" : "token expired"));
+        }
         public Task<IReadOnlyList<Model>> ListModelsAsync(CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<Model>>(Models);
 
