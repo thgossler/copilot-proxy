@@ -19,11 +19,13 @@ internal sealed record ServiceLaunchCommand(
         if (Path.GetFileNameWithoutExtension(processPath)
             .Equals("dotnet", StringComparison.OrdinalIgnoreCase))
         {
-            var assemblyPath = typeof(Program).Assembly.Location;
+            var assemblyName = typeof(Program).Assembly.GetName().Name
+                ?? throw new InvalidOperationException("The current proxy assembly name could not be determined.");
+            var assemblyPath = Path.Combine(AppContext.BaseDirectory, $"{assemblyName}.dll");
             return new ServiceLaunchCommand(
                 processPath,
                 [assemblyPath, .. serviceArguments],
-                Path.GetDirectoryName(assemblyPath));
+                AppContext.BaseDirectory);
         }
 
         return new ServiceLaunchCommand(
