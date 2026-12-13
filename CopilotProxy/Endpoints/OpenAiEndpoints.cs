@@ -18,21 +18,26 @@ public static class OpenAiEndpoints
             var models = await catalog.GetModelsAsync(ct);
             var anthropicShape = ApiErrorResponder.DetectStyle(context.Request) == ApiStyle.Anthropic;
 
-            var local = models.Select(m => new
+            var local = models.Select(m =>
             {
-                id = m.Id ?? m.Name ?? "unknown",
-                name = m.Name ?? m.Id ?? "unknown",
-                vision = m.Capabilities?.Supports?.Vision == true
+                // Catalog limits describe the long-context tier; sessions run on the default tier's prompt budget.
+                var defaultTierPrompt = (long?)m.Billing?.TokenPrices?.MaxPromptTokens;
+                var maxOutput = (long?)m.Capabilities?.Limits?.MaxOutputTokens;
+                return new
+                {
+                    id = m.Id ?? m.Name ?? "unknown",
+                    name = m.Name ?? m.Id ?? "unknown",
+                    vision = m.Capabilities?.Supports?.Vision == true,
+                    contextWindow = defaultTierPrompt + maxOutput ?? defaultTierPrompt ?? (long?)m.Capabilities?.Limits?.MaxContextWindowTokens,
+                    maxPrompt = defaultTierPrompt ?? (long?)m.Capabilities?.Limits?.MaxPromptTokens,
+                    maxOutput
+                };
             }).ToList();
-
-            var azure = azureProxy.IsEnabled
-                ? azureProxy.Deployments.Select(d => new { id = d, name = d, vision = false }).ToList()
-                : new List<dynamic>().Cast<object>().Select(_ => new { id = "", name = "", vision = false }).ToList();
 
             var combined = local
                 .Concat(azureProxy.IsEnabled
-                    ? azureProxy.Deployments.Select(d => new { id = d, name = d, vision = false })
-                    : Enumerable.Empty<dynamic>().Select(_ => new { id = "", name = "", vision = false }))
+                    ? azureProxy.Deployments.Select(d => new { id = d, name = d, vision = false, contextWindow = (long?)null, maxPrompt = (long?)null, maxOutput = (long?)null })
+                    : [])
                 .Where(x => !string.IsNullOrEmpty(x.id))
                 .GroupBy(x => x.id)
                 .Select(g => g.First())
@@ -61,7 +66,11 @@ public static class OpenAiEndpoints
                 id = x.id,
                 @object = "model",
                 created = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                owned_by = x.id == x.name ? "github-copilot" : "github-copilot"
+                owned_by = "github-copilot",
+                // Non-standard limits let clients size context compaction and output budgets.
+                context_window = x.contextWindow,
+                max_prompt_tokens = x.maxPrompt,
+                max_output_tokens = x.maxOutput
             });
             return Results.Json(new { @object = "list", data = openAiData });
         });

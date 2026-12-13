@@ -4,7 +4,7 @@
 
 | Endpoint                    | Status                                         |
 | --------------------------- | ---------------------------------------------- |
-| `/v1/models`                | OpenAI model list by default; Anthropic shape when negotiated. |
+| `/v1/models`                | OpenAI model list by default, with non-standard `context_window`, `max_prompt_tokens`, and `max_output_tokens` for the default context tier; Anthropic shape when negotiated. |
 | `/v1/chat/completions`      | Buffered and streaming chat, tools, images, sampling, usage, and errors. |
 | `/v1/completions`           | Legacy single-prompt completions, buffered and streaming. |
 | `/v1/responses`             | Buffered and streaming Responses API, reasoning items, and function calls. |
