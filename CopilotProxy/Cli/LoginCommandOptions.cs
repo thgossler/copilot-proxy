@@ -25,7 +25,17 @@ internal sealed class LoginCommandOptions
         Description = "Read an authentication token from standard input."
     };
 
-    public IEnumerable<Option> All => [DeviceCode, WebFlow, WithToken];
+    public Option<bool> Force { get; } = new("force", ["--force"])
+    {
+        Description = "Force account and authentication-provider selection again."
+    };
+
+    public IEnumerable<Option> All => [DeviceCode, WebFlow, WithToken, Force];
+
+    public bool IsForced(ParseResult parseResult)
+    {
+        return parseResult.GetValue(Force);
+    }
 
     public IReadOnlyList<string> Bind(ParseResult parseResult)
     {

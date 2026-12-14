@@ -150,7 +150,11 @@ dotnet run --project CopilotProxy -- login
 
 Use `login --device-code` for headless/remote machines, `login --web-flow` to
 force browser authentication, or `login --with-token` to read a token from
-standard input.
+standard input. Add `login --force` to any mode to select the authentication
+provider and GitHub account again. Forced browser and device-code flows request
+GitHub's account picker instead of silently reusing the browser's existing
+GitHub session, and ambient `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`,
+and `GITHUB_ASKPASS` values are ignored for that login attempt.
 
 For GitHub Enterprise Cloud with data residency:
 

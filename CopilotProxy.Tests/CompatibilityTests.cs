@@ -463,6 +463,76 @@ public class CompatibilityTests
     }
 
     [Fact]
+    public void LoginForceOption_IsParsedSeparatelyFromChildModeArguments()
+    {
+        var loginOptions = new LoginCommandOptions();
+        var command = new Command("login");
+        foreach (var option in loginOptions.All)
+        {
+            command.Add(option);
+        }
+
+        var parseResult = command.Parse(["--force", "--web-flow"]);
+
+        Assert.Empty(parseResult.Errors);
+        Assert.True(loginOptions.IsForced(parseResult));
+        Assert.Equal(["--web-flow"], loginOptions.Bind(parseResult));
+    }
+
+    [Fact]
+    public void CopilotLogin_ForceOverridesHostAndBrowserAccountSelection()
+    {
+        var startInfo = CopilotLogin.CreateStartInfo(new ProxyOptions
+        {
+            Copilot = new CopilotOptions
+            {
+                CliPath = "/opt/copilot",
+                HomeDirectory = "/tmp/copilot-proxy-home",
+                GithubHost = "ignored.example.com",
+                GithubToken = "ignored-token",
+                Environment = new Dictionary<string, string>
+                {
+                    ["GH_TOKEN"] = "ignored-environment-token",
+                    ["GITHUB_TOKEN"] = "ignored-github-token"
+                }
+            }
+        }, ["--web-flow"], isWindows: false,
+            forcedHost: "https://example.ghe.com",
+            forceAccountSelection: true);
+
+        Assert.Equal([
+            "login",
+            "--web-flow",
+            "--host",
+            "https://example.ghe.com"
+        ], startInfo.ArgumentList);
+        Assert.Equal("example.ghe.com", startInfo.Environment["COPILOT_GH_HOST"]);
+        Assert.False(startInfo.Environment.ContainsKey("COPILOT_GITHUB_TOKEN"));
+        Assert.False(startInfo.Environment.ContainsKey("GH_TOKEN"));
+        Assert.False(startInfo.Environment.ContainsKey("GITHUB_TOKEN"));
+
+        var browserJson = startInfo.Environment["COPILOT_DEBUG_BROWSER"];
+        Assert.NotNull(browserJson);
+        var browserCommand = JsonSerializer.Deserialize<string[]>(browserJson);
+        Assert.NotNull(browserCommand);
+        Assert.Equal(CopilotLogin.ForcedBrowserCommandName, browserCommand[^1]);
+    }
+
+    [Fact]
+    public void CopilotLogin_ForceAddsGitHubAccountSelectionPrompt()
+    {
+        var forcedUrl = CopilotLogin.AddAccountSelectionPrompt(
+            "https://github.com/login/oauth/authorize?client_id=test&prompt=login&state=secret");
+        var promptParts = forcedUrl.Split('?', 2)[1].Split('&')
+            .Where(part => part.StartsWith("prompt=", StringComparison.Ordinal))
+            .ToArray();
+
+        Assert.Equal(["prompt=select_account"], promptParts);
+        Assert.Contains("client_id=test", forcedUrl, StringComparison.Ordinal);
+        Assert.Contains("state=secret", forcedUrl, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void CopilotClientOptions_UsesIsolatedSessionHome()
     {
         var clientOptions = CopilotRuntimeConfiguration.BuildClientOptions(new ProxyOptions
@@ -1355,7 +1425,7 @@ public class CompatibilityTests
                 Host = "ghes.example.test",
                 Token = "ghes-token"
             }
-        }, [], CancellationToken.None);
+        }, [], force: false, CancellationToken.None);
 
         Assert.Equal(1, exitCode);
     }

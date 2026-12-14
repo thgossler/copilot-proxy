@@ -56,7 +56,21 @@ internal static class ProxyCommandLine
         root.Subcommands.Add(CreateListModelsCommand(options));
         root.Subcommands.Add(CreateLoginCommand(options));
         root.Subcommands.Add(ProxyServiceCommand.Create(options));
+        root.Subcommands.Add(CreateForcedLoginBrowserCommand());
         return root;
+    }
+
+    private static Command CreateForcedLoginBrowserCommand()
+    {
+        var url = new Argument<string>("url");
+        var command = new Command(CopilotLogin.ForcedBrowserCommandName)
+        {
+            Hidden = true
+        };
+        command.Arguments.Add(url);
+        command.SetAction(parseResult =>
+            CopilotLogin.OpenForcedLoginBrowser(parseResult.GetRequiredValue(url)));
+        return command;
     }
 
     private static Command CreateListModelsCommand(ProxyCommandLineOptions options)
@@ -86,6 +100,7 @@ internal static class ProxyCommandLine
             return await CopilotCliCommands.LoginAsync(
                 options.Bind(parseResult),
                 loginOptions.Bind(parseResult),
+                loginOptions.IsForced(parseResult),
                 cancellationToken);
         });
         return command;

@@ -128,7 +128,7 @@ internal static class ProxyServiceCommand
 
             Console.WriteLine("Copilot Proxy needs a GitHub Copilot sign-in refresh.");
             Console.WriteLine("Complete the interactive login below. The service will restart automatically after success.");
-            var exitCode = await CopilotCliCommands.LoginAsync(options, [], cancellationToken);
+            var exitCode = await CopilotCliCommands.LoginAsync(options, [], force: false, cancellationToken);
             if (exitCode != 0)
             {
                 return exitCode;

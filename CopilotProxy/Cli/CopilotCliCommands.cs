@@ -14,9 +14,10 @@ internal static class CopilotCliCommands
     public static Task<int> LoginAsync(
         ProxyOptions options,
         IReadOnlyList<string> arguments,
+        bool force,
         CancellationToken cancellationToken)
     {
-        return CopilotLogin.RunAsync(options, arguments, cancellationToken);
+        return CopilotLogin.RunAsync(options, arguments, force, cancellationToken);
     }
 
     public static async Task PrintModelsAsync(ProxyOptions options, CancellationToken cancellationToken)

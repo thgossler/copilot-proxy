@@ -211,7 +211,19 @@ Authentication](session-isolation-and-authentication.md).
 
 The `copilot` executable is resolved from `PATH`. On Windows, `PATHEXT` `.exe`,
 `.cmd`, and `.bat` entries are recognized; use `--copilot-cli-path` for a fully
-qualified path. Root proxy options belong before `login` or `list-models`:
+qualified path. Root proxy options belong before `login` or `list-models`.
+
+`login --force` runs the requested `--device-code`, `--web-flow`, or
+`--with-token` mode without reusing ambient token environment variables. When an
+interactive terminal is available, it also offers GitHub.com and GitHub
+Enterprise Cloud provider selection. Browser and device-code URLs request
+GitHub's account picker so an existing browser cookie does not silently choose
+the previous account. An explicitly configured `--copilot-github-token` takes
+precedence at runtime and must be removed before forced interactive login can
+replace it. Non-interactive token input defaults to the configured host, or to
+GitHub.com when no host was configured.
+
+Examples:
 
 macOS/Linux:
 
