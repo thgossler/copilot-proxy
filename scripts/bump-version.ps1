@@ -1,5 +1,8 @@
 # (c) Copyright Thomas Gossler, 2026
 # SPDX-License-Identifier: MIT
+# Increments the repository VERSION and verifies project version properties reference it.
+# Usage: ./scripts/bump-version.ps1 -Patch | -Minor | -Major
+# Choose exactly one parameter; the script modifies VERSION but does not commit or tag changes.
 
 [CmdletBinding(DefaultParameterSetName = 'Patch')]
 param(

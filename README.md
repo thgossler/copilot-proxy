@@ -194,16 +194,54 @@ The repository root also provides convenience launchers. They build Release and
 start HTTP by default; add `--debug` for a Debug build or `--https` for HTTPS:
 
 ```bash
-./run.sh [--debug] [--https]          # macOS or Linux
-run.cmd [--debug] [--https]           # Windows
+./run.sh [--debug] [--https] [--kill] [--force-login] # macOS or Linux
+run.cmd [--debug] [--https] [--kill] [--force-login]  # Windows
 ```
+
+`--force-login` runs `login --force` with the newly rebuilt binary before the
+proxy is started. It also works through `install.sh`/`install.cmd`, authenticating
+before the background service is installed. A failed or cancelled login aborts
+the launch and leaves the service unstarted.
+
+Before building, a run script checks for an existing Copilot Proxy process. When
+one is found, it asks whether to stop it so the newly built binary can start;
+`--kill` answers yes automatically. Non-interactive invocations fail safely and
+tell the caller to rerun with `--kill`. The VS Code `build: Release` and
+`test: All` tasks perform the same stop automatically on Windows, avoiding
+locked Release binaries.
+
+A rebuild does not replace the code loaded by an already-running proxy process.
+On Windows it may also fail while an executable is locked by the running
+process. Use the restart scripts after source changes:
+
+```bash
+./restart.sh                         # macOS or Linux
+restart.cmd                          # Windows
+```
+
+With no options, they detect an installed background service and reuse its
+protected service configuration. Otherwise they recover `--debug` and `--https`
+from the running foreground process or the last `run` invocation. Explicit
+`--debug` and/or `--https` override that selection and are applied when the
+rebuilt process starts. The scripts stop matching Copilot Proxy processes before
+building, then start a fresh process from the new output. For an installed
+service, the operating-system service entry is restarted with its saved options.
 
 The background installers use the same options:
 
 ```bash
-./install.sh [--debug] [--https]      # macOS or Linux
-install.cmd [--debug] [--https]       # Windows
+./install.sh [--debug] [--https] [--kill] [--force-login] # macOS or Linux
+install.cmd [--debug] [--https] [--kill] [--force-login]  # Windows
 ```
+
+Remove the installed service definition and stop its OS-managed process with:
+
+```bash
+./install.sh --remove                 # macOS or Linux
+install.cmd --remove                  # Windows
+```
+
+`--remove` must be used by itself. It does not rebuild or reinstall the proxy.
 
 List the models available through the logged-in Copilot subscription:
 

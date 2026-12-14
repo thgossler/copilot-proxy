@@ -2,6 +2,23 @@
   "version": "2.0.0",
   "tasks": [
     {
+      "label": "prebuild: stop Copilot Proxy (Windows)",
+      "type": "process",
+      "command": "/usr/bin/true",
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/scripts/stop-running-proxy.ps1",
+          "-Force"
+        ]
+      },
+      "problemMatcher": []
+    },
+    {
       "label": "build: Debug",
       "type": "process",
       "command": "dotnet",
@@ -29,6 +46,7 @@
         "Release",
         "--nologo"
       ],
+      "dependsOn": "prebuild: stop Copilot Proxy (Windows)",
       "problemMatcher": "$msCompile",
       "group": "build"
     },
@@ -145,6 +163,7 @@
         "Release",
         "--nologo"
       ],
+      "dependsOn": "prebuild: stop Copilot Proxy (Windows)",
       "problemMatcher": "$msCompile",
       "group": "test"
     }

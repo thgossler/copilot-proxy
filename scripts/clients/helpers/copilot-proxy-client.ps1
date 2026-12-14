@@ -1,3 +1,8 @@
+# Shared Windows entry point for starting a coding client against Copilot Proxy.
+# Usage: copilot-proxy-client.ps1 <claude|copilot|opencode> [[model] client arguments...]
+# Reuses a healthy proxy or builds/starts one; COPILOT_PROXY_* variables control port, key, configuration, and args.
+# Agent state is isolated below scripts/clients/.agents instead of the user's normal client directories.
+
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
