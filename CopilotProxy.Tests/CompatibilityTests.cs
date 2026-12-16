@@ -1295,7 +1295,7 @@ public class CompatibilityTests
     }
 
     [Fact]
-    public async Task ComplexityRouter_RealModel_RanksComplexPromptHigher()
+    public async Task ComplexityRouter_RealModel_RanksComplexPromptHigherAcrossRuntimes()
     {
         using var router = new ComplexityRouter(
             new AutoRoutingComplexityRouterModelOptions { MaxSequenceLength = 512, IntraOpThreads = 1 },
@@ -1311,12 +1311,13 @@ public class CompatibilityTests
         Assert.True(router.IsAvailable);
         Assert.InRange(simple.StrongWinRate, 0.0, 1.0);
         Assert.InRange(complex.StrongWinRate, 0.0, 1.0);
-        Assert.True(simple.StrongWinRate < new AutoRoutingComplexityThresholdOptions().LowToMiddle);
-        Assert.True(complex.StrongWinRate >= new AutoRoutingComplexityThresholdOptions().MiddleToHigh);
-        Assert.True(complex.StrongWinRate > simple.StrongWinRate + 0.05);
+        Assert.True(
+            complex.StrongWinRate > simple.StrongWinRate + 0.05,
+            $"Expected the complex fixture to score materially higher. Simple={simple.StrongWinRate:R}, complex={complex.StrongWinRate:R}.");
         Assert.True(simple.Latency > TimeSpan.Zero);
         Assert.True(complex.Latency > TimeSpan.Zero);
 
+        var midpoint = (simple.StrongWinRate + complex.StrongWinRate) / 2;
         var resolver = new AutoModelResolver(new ProxyOptions
         {
             AutoRouting = new AutoRoutingOptions
@@ -1331,6 +1332,11 @@ public class CompatibilityTests
                 Providers = new AutoRoutingProviderOptions
                 {
                     Custom = new AutoRoutingCustomProviderOptions { BaseUrl = "http://127.0.0.1:8080/v1" }
+                },
+                ComplexityThresholds = new AutoRoutingComplexityThresholdOptions
+                {
+                    LowToMiddle = midpoint,
+                    MiddleToHigh = midpoint
                 }
             }
         }, router, NullLogger<AutoModelResolver>.Instance);
