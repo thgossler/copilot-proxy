@@ -52,7 +52,7 @@ internal sealed class BackgroundAuthenticationMonitor : IAsyncDisposable
 
     internal static bool ShouldMonitor(ProxyOptions options) =>
         options.Service.Managed &&
-        !options.Byok.IsConfigured;
+        !options.Custom.IsConfigured;
 
     private async Task MonitorAsync(CancellationToken cancellationToken)
     {

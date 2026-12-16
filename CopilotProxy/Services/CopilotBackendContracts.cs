@@ -31,6 +31,7 @@ public interface ICopilotBackend
 public sealed class CopilotChatRequest
 {
     public string? Model { get; set; }
+    public AutoRoutingProvider? UpstreamProvider { get; set; }
     public List<ChatMessage> Messages { get; set; } = new();
     public List<string> SystemMessages { get; set; } = new();
     public List<Attachment> Attachments { get; set; } = new();

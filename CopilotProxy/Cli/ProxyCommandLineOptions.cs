@@ -208,40 +208,139 @@ internal sealed class ProxyCommandLineOptions
         AllowMultipleArgumentsPerToken = true
     };
 
-    public Option<string?> ByokType { get; } = new("byok-provider-type", ["--byok-provider-type"])
+    public Option<string?> CustomType { get; } = new("custom-provider-type", ["--custom-provider-type"])
     {
-        Description = "BYOK provider type for the Copilot SDK session (e.g. 'openai', 'azure')."
+        Description = "Custom provider type (e.g. 'openai', 'azure')."
     };
 
-    public Option<string?> ByokWireApi { get; } = new("byok-provider-wire-api", ["--byok-provider-wire-api"])
+    public Option<string?> CustomWireApi { get; } = new("custom-provider-wire-api", ["--custom-provider-wire-api"])
     {
-        Description = "BYOK provider wire API (e.g. 'chat-completions', 'responses')."
+        Description = "Custom provider wire API (e.g. 'chat-completions', 'responses')."
     };
 
-    public Option<string?> ByokBaseUrl { get; } = new("byok-provider-base-url", ["--byok-provider-base-url"])
+    public Option<string?> CustomBaseUrl { get; } = new("custom-provider-base-url", ["--custom-provider-base-url"])
     {
-        Description = "BYOK provider base URL."
+        Description = "Custom provider base URL.",
+        DefaultValueFactory = _ => System.Environment.GetEnvironmentVariable("COPILOT_PROXY_CUSTOM_BASE_URL")
     };
 
-    public Option<string?> ByokApiKey { get; } = new("byok-provider-api-key", ["--byok-provider-api-key"])
+    public Option<string?> CustomApiKey { get; } = new("custom-provider-api-key", ["--custom-provider-api-key"])
     {
-        Description = "BYOK provider API key."
+        Description = "Custom provider API key; prefer COPILOT_PROXY_CUSTOM_API_KEY.",
+        DefaultValueFactory = _ => System.Environment.GetEnvironmentVariable("COPILOT_PROXY_CUSTOM_API_KEY")
     };
 
-    public Option<string?> ByokBearerToken { get; } = new("byok-provider-bearer-token", ["--byok-provider-bearer-token"])
+    public Option<string?> CustomBearerToken { get; } = new("custom-provider-bearer-token", ["--custom-provider-bearer-token"])
     {
-        Description = "BYOK provider bearer token (takes precedence over api-key)."
+        Description = "Custom provider bearer token; prefer COPILOT_PROXY_CUSTOM_BEARER_TOKEN.",
+        DefaultValueFactory = _ => System.Environment.GetEnvironmentVariable("COPILOT_PROXY_CUSTOM_BEARER_TOKEN")
     };
 
-    public Option<string?> ByokAzureApiVersion { get; } = new("byok-provider-azure-api-version", ["--byok-provider-azure-api-version"])
+    public Option<string?> CustomAzureApiVersion { get; } = new("custom-provider-azure-api-version", ["--custom-provider-azure-api-version"])
     {
-        Description = "BYOK Azure-specific API version (when type is 'azure')."
+        Description = "Custom Azure-specific API version (when type is 'azure')."
     };
 
-    public Option<string[]> ByokHeaders { get; } = new("byok-provider-header", ["--byok-provider-header"])
+    public Option<string[]> CustomHeaders { get; } = new("custom-provider-header", ["--custom-provider-header"])
     {
-        Description = "BYOK provider custom HTTP headers, KEY=VALUE (repeatable).",
+        Description = "Custom provider HTTP header, KEY=VALUE (repeatable).",
         AllowMultipleArgumentsPerToken = true
+    };
+
+    public Option<bool> AutoRouting { get; } = new("auto-routing", ["--auto-routing"])
+    {
+        Description = "Enable the proxy-owned 'router' virtual model."
+    };
+
+    public Option<string?> AutoRoutingVirtualModel { get; } = new("auto-routing-virtual-model", ["--auto-routing-virtual-model"])
+    {
+        Description = "Proxy-owned routing model name. Cannot be 'auto'."
+    };
+
+    public Option<string?> AutoRoutingConfig { get; } = new("auto-routing-config", ["--auto-routing-config"])
+    {
+        Description = "Path to an auto-routing JSON configuration file."
+    };
+
+    public Option<string?> AutoRoutingInit { get; } = new("auto-routing-init", ["--auto-routing-init"])
+    {
+        Description = "Create an auto-routing config template at the optional path and continue startup.",
+        Arity = ArgumentArity.ZeroOrOne
+    };
+
+    public Option<string?> AutoRoutingLow { get; } = new("auto-routing-low", ["--auto-routing-low"])
+    {
+        Description = "Low tier target in copilot:<model> or custom:<model> form."
+    };
+
+    public Option<string?> AutoRoutingMiddle { get; } = new("auto-routing-middle", ["--auto-routing-middle"])
+    {
+        Description = "Middle tier target in copilot:<model> or custom:<model> form."
+    };
+
+    public Option<string?> AutoRoutingHigh { get; } = new("auto-routing-high", ["--auto-routing-high"])
+    {
+        Description = "High tier target in copilot:<model> or custom:<model> form."
+    };
+
+    public Option<double?> AutoRoutingLowToMiddleThreshold { get; } = new("auto-routing-threshold-low-middle", ["--auto-routing-threshold-low-middle"])
+    {
+        Description = "Strong-model win-rate threshold for selecting the middle tier."
+    };
+
+    public Option<double?> AutoRoutingMiddleToHighThreshold { get; } = new("auto-routing-threshold-middle-high", ["--auto-routing-threshold-middle-high"])
+    {
+        Description = "Strong-model win-rate threshold for selecting the high tier."
+    };
+
+    public Option<string?> AutoRoutingFallback { get; } = new("auto-routing-fallback", ["--auto-routing-fallback"])
+    {
+        Description = "Fallback tier when router inference is unavailable: low, middle, or high."
+    };
+
+    public Option<int?> AutoRoutingLowContextTokens { get; } = new("auto-routing-low-context-tokens", ["--auto-routing-low-context-tokens"])
+    {
+        Description = "Low-tier total context window in tokens."
+    };
+
+    public Option<int?> AutoRoutingMiddleContextTokens { get; } = new("auto-routing-middle-context-tokens", ["--auto-routing-middle-context-tokens"])
+    {
+        Description = "Middle-tier total context window in tokens."
+    };
+
+    public Option<int?> AutoRoutingHighContextTokens { get; } = new("auto-routing-high-context-tokens", ["--auto-routing-high-context-tokens"])
+    {
+        Description = "High-tier total context window in tokens."
+    };
+
+    public Option<string?> AutoRoutingContextOverflow { get; } = new("auto-routing-context-overflow", ["--auto-routing-context-overflow"])
+    {
+        Description = "Context overflow behavior: promote or error."
+    };
+
+    public Option<int?> AutoRoutingOutputReserveTokens { get; } = new("auto-routing-output-reserve-tokens", ["--auto-routing-output-reserve-tokens"])
+    {
+        Description = "Output-token reserve used for routing when max output is not specified."
+    };
+
+    public Option<string?> AutoRoutingModelPath { get; } = new("auto-routing-model-path", ["--auto-routing-model-path"])
+    {
+        Description = "Path to the quantized ONNX router model."
+    };
+
+    public Option<string?> AutoRoutingVocabPath { get; } = new("auto-routing-vocab-path", ["--auto-routing-vocab-path"])
+    {
+        Description = "Path to the router tokenizer.json or SentencePiece model."
+    };
+
+    public Option<string?> AutoRoutingMetadataPath { get; } = new("auto-routing-metadata-path", ["--auto-routing-metadata-path"])
+    {
+        Description = "Path to router metadata JSON."
+    };
+
+    public Option<bool> UpdateAutoRoutingModel { get; } = new("update-model", ["--update-model"])
+    {
+        Description = "Check and update the managed auto-routing model bundle before startup."
     };
 
     public IEnumerable<Option> All =>
@@ -256,7 +355,13 @@ internal sealed class ProxyCommandLineOptions
         CopilotLogLevel, GithubHost, GithubToken, UseLoggedInUser,
         GhesHost, GhesToken, Environment,
         AzureEndpoint, AzureApiKey, AzureApiVersion, AzureDeployments,
-        ByokType, ByokWireApi, ByokBaseUrl, ByokApiKey, ByokBearerToken, ByokAzureApiVersion, ByokHeaders
+        CustomType, CustomWireApi, CustomBaseUrl, CustomApiKey, CustomBearerToken, CustomAzureApiVersion, CustomHeaders,
+        AutoRouting, AutoRoutingVirtualModel, AutoRoutingConfig, AutoRoutingInit,
+        AutoRoutingLow, AutoRoutingMiddle, AutoRoutingHigh,
+        AutoRoutingLowToMiddleThreshold, AutoRoutingMiddleToHighThreshold, AutoRoutingFallback,
+        AutoRoutingLowContextTokens, AutoRoutingMiddleContextTokens, AutoRoutingHighContextTokens,
+        AutoRoutingContextOverflow, AutoRoutingOutputReserveTokens,
+        AutoRoutingModelPath, AutoRoutingVocabPath, AutoRoutingMetadataPath, UpdateAutoRoutingModel
     ];
 
     public ProxyOptions Bind(ParseResult parseResult)
@@ -272,6 +377,27 @@ internal sealed class ProxyCommandLineOptions
             !string.IsNullOrWhiteSpace(certificatePath) ||
             !string.IsNullOrWhiteSpace(certificateKeyPath) ||
             !string.IsNullOrWhiteSpace(certificateThumbprint);
+        var autoRouting = BindAutoRouting(parseResult);
+        var custom = new CustomProviderOptions
+        {
+            Type = parseResult.GetValue(CustomType),
+            WireApi = parseResult.GetValue(CustomWireApi),
+            BaseUrl = parseResult.GetValue(CustomBaseUrl),
+            ApiKey = parseResult.GetValue(CustomApiKey),
+            BearerToken = parseResult.GetValue(CustomBearerToken),
+            AzureApiVersion = parseResult.GetValue(CustomAzureApiVersion),
+            Headers = CopilotOptions.ParseEnvironment(parseResult.GetValue(CustomHeaders) ?? [])
+        };
+        if (autoRouting.Enabled &&
+            AutoRoutingConfiguration.BuildPolicy(autoRouting).UsesCustom)
+        {
+            if (!string.IsNullOrWhiteSpace(custom.Type) &&
+                !string.Equals(custom.Type, "openai", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ArgumentException("Custom auto-routing targets use an OpenAI-compatible endpoint; --custom-provider-type must be 'openai' or omitted.");
+            }
+            custom = new CustomProviderOptions();
+        }
 
         return new ProxyOptions
         {
@@ -322,16 +448,89 @@ internal sealed class ProxyCommandLineOptions
                 ApiVersion = parseResult.GetValue(AzureApiVersion) ?? "2024-10-21",
                 Deployments = parseResult.GetValue(AzureDeployments) ?? []
             },
-            Byok = new ByokProviderOptions
-            {
-                Type = parseResult.GetValue(ByokType),
-                WireApi = parseResult.GetValue(ByokWireApi),
-                BaseUrl = parseResult.GetValue(ByokBaseUrl),
-                ApiKey = parseResult.GetValue(ByokApiKey),
-                BearerToken = parseResult.GetValue(ByokBearerToken),
-                AzureApiVersion = parseResult.GetValue(ByokAzureApiVersion),
-                Headers = CopilotOptions.ParseEnvironment(parseResult.GetValue(ByokHeaders) ?? [])
-            }
+            Custom = custom,
+            AutoRouting = autoRouting
         };
+    }
+
+    private AutoRoutingOptions BindAutoRouting(ParseResult parseResult)
+    {
+        var configurationPath = parseResult.GetValue(AutoRoutingConfig);
+        var options = AutoRoutingConfiguration.Load(configurationPath);
+        options.Enabled |= parseResult.GetValue(AutoRouting);
+        options.UpdateModel |= parseResult.GetValue(UpdateAutoRoutingModel);
+
+        var virtualModel = parseResult.GetValue(AutoRoutingVirtualModel);
+        if (!string.IsNullOrWhiteSpace(virtualModel)) options.VirtualModel = virtualModel;
+        var low = parseResult.GetValue(AutoRoutingLow);
+        var middle = parseResult.GetValue(AutoRoutingMiddle);
+        var high = parseResult.GetValue(AutoRoutingHigh);
+        if (!string.IsNullOrWhiteSpace(low)) options.Targets.Low = AutoRoutingConfiguration.ParseTarget(low, "--auto-routing-low");
+        if (!string.IsNullOrWhiteSpace(middle)) options.Targets.Middle = AutoRoutingConfiguration.ParseTarget(middle, "--auto-routing-middle");
+        if (!string.IsNullOrWhiteSpace(high)) options.Targets.High = AutoRoutingConfiguration.ParseTarget(high, "--auto-routing-high");
+
+        var baseUrl = parseResult.GetValue(CustomBaseUrl);
+        var apiKey = parseResult.GetValue(CustomApiKey);
+        var bearerToken = parseResult.GetValue(CustomBearerToken);
+        if (!string.IsNullOrWhiteSpace(baseUrl)) options.Providers.Custom.BaseUrl = baseUrl;
+        if (!string.IsNullOrWhiteSpace(apiKey)) options.Providers.Custom.ApiKey = apiKey;
+        if (!string.IsNullOrWhiteSpace(bearerToken)) options.Providers.Custom.BearerToken = bearerToken;
+        var headers = parseResult.GetValue(CustomHeaders) ?? [];
+        if (headers.Length > 0) options.Providers.Custom.Headers = CopilotOptions.ParseEnvironment(headers);
+
+        var lowToMiddle = parseResult.GetValue(AutoRoutingLowToMiddleThreshold);
+        var middleToHigh = parseResult.GetValue(AutoRoutingMiddleToHighThreshold);
+        if (lowToMiddle.HasValue) options.Thresholds.LowToMiddle = lowToMiddle.Value;
+        if (middleToHigh.HasValue) options.Thresholds.MiddleToHigh = middleToHigh.Value;
+        var fallback = parseResult.GetValue(AutoRoutingFallback);
+        if (!string.IsNullOrWhiteSpace(fallback)) options.FallbackTier = fallback;
+        var lowContext = parseResult.GetValue(AutoRoutingLowContextTokens);
+        var middleContext = parseResult.GetValue(AutoRoutingMiddleContextTokens);
+        var highContext = parseResult.GetValue(AutoRoutingHighContextTokens);
+        if (lowContext.HasValue)
+        {
+            options.Targets.Low ??= new AutoRoutingTarget();
+            options.Targets.Low.ContextWindowTokens = lowContext.Value;
+        }
+        if (middleContext.HasValue)
+        {
+            options.Targets.Middle ??= new AutoRoutingTarget();
+            options.Targets.Middle.ContextWindowTokens = middleContext.Value;
+        }
+        if (highContext.HasValue)
+        {
+            options.Targets.High ??= new AutoRoutingTarget();
+            options.Targets.High.ContextWindowTokens = highContext.Value;
+        }
+        var contextOverflow = parseResult.GetValue(AutoRoutingContextOverflow);
+        if (!string.IsNullOrWhiteSpace(contextOverflow)) options.Context.OverflowBehavior = contextOverflow;
+        var outputReserve = parseResult.GetValue(AutoRoutingOutputReserveTokens);
+        if (outputReserve.HasValue) options.Context.DefaultOutputReserveTokens = outputReserve.Value;
+
+        var modelPath = parseResult.GetValue(AutoRoutingModelPath);
+        var vocabPath = parseResult.GetValue(AutoRoutingVocabPath);
+        var metadataPath = parseResult.GetValue(AutoRoutingMetadataPath);
+        if (!string.IsNullOrWhiteSpace(modelPath)) options.RouterModel.ModelPath = PlatformPath.GetFullPath(modelPath);
+        if (!string.IsNullOrWhiteSpace(vocabPath)) options.RouterModel.VocabPath = PlatformPath.GetFullPath(vocabPath);
+        if (!string.IsNullOrWhiteSpace(metadataPath)) options.RouterModel.MetadataPath = PlatformPath.GetFullPath(metadataPath);
+
+        var initResult = parseResult.GetResult(AutoRoutingInit);
+        if (initResult != null)
+        {
+            var initPath = parseResult.GetValue(AutoRoutingInit);
+            if (string.IsNullOrWhiteSpace(initPath))
+            {
+                var home = System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile);
+                initPath = Path.Combine(home, ".copilot-proxy", "auto-routing.json");
+            }
+            AutoRoutingConfiguration.Initialize(initPath, options);
+        }
+
+        if (options.Enabled || options.UpdateModel)
+        {
+            AutoRoutingConfiguration.Validate(options);
+        }
+
+        return options;
     }
 }

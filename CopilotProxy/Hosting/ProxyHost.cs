@@ -33,6 +33,7 @@ internal static class ProxyHost
         using var tlsCertificate = resolvedTlsCertificate?.Certificate;
         var app = BuildApplication(options, tlsCertificate);
         var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("CopilotProxy");
+        await app.Services.GetRequiredService<RouterModelBundleService>().PrepareAsync(cancellationToken);
         var backend = app.Services.GetRequiredService<ICopilotBackend>();
 
         if (resolvedTlsCertificate?.Generated == true)
@@ -61,10 +62,19 @@ internal static class ProxyHost
         }
 
         var reauthenticationPrompt = new InteractiveReauthenticationPrompt(options, logger);
+        WarnIfAutoRoutingDisabled(options, logger);
+        var startCopilotAtStartup = ShouldStartCopilotAtStartup(options);
+        if (!startCopilotAtStartup)
+        {
+            logger.LogInformation("Copilot SDK startup is deferred because auto-routing uses a local OpenAI-compatible target.");
+        }
         try
         {
-            await StartBackendAsync(backend, logger, cancellationToken);
-            if (options.GitHubEnterpriseServer.IsConfigured)
+            if (startCopilotAtStartup)
+            {
+                await StartBackendAsync(backend, logger, cancellationToken);
+            }
+            if (startCopilotAtStartup && options.GitHubEnterpriseServer.IsConfigured)
             {
                 var status = await backend.GetAuthenticationStatusAsync(cancellationToken);
                 if (!status.IsAuthenticated)
@@ -96,7 +106,10 @@ internal static class ProxyHost
             options,
             logger,
             reauthenticationPrompt.RequestAsync);
-        authenticationMonitor.Start(cancellationToken);
+        if (startCopilotAtStartup)
+        {
+            authenticationMonitor.Start(cancellationToken);
+        }
         ConfigureMiddleware(app, logger);
         ConfigureEndpoints(app);
 
@@ -124,8 +137,37 @@ internal static class ProxyHost
 
     internal static bool ShouldKeepManagedServiceAlive(ProxyOptions options) =>
         options.Service.Managed &&
-        !options.Byok.IsConfigured &&
+        !options.Custom.IsConfigured &&
         !options.GitHubEnterpriseServer.IsConfigured;
+
+    internal static bool ShouldStartCopilotAtStartup(ProxyOptions options)
+    {
+        if (!options.AutoRouting.Enabled)
+        {
+            return true;
+        }
+
+        var policy = AutoRoutingConfiguration.BuildPolicy(options.AutoRouting);
+        return !policy.IsEnabled || !policy.UsesCustom;
+    }
+
+    private static void WarnIfAutoRoutingDisabled(ProxyOptions options, ILogger logger)
+    {
+        if (!options.AutoRouting.Enabled)
+        {
+            return;
+        }
+
+        var policy = AutoRoutingConfiguration.BuildPolicy(options.AutoRouting);
+        if (policy.IsEnabled)
+        {
+            return;
+        }
+
+        logger.LogWarning(
+            "Auto-routing is disabled because it requires at least two distinct configured targets. Requests for model '{VirtualModel}' will use normal model lookup.",
+            policy.VirtualModel);
+    }
 
     internal static Timer? CreateServiceStopMonitor(
         ProxyOptions options,
@@ -193,6 +235,15 @@ internal static class ProxyHost
 
         builder.Services.AddSingleton(options);
         builder.Services.AddSingleton<ICopilotBackend, CopilotSdkBackend>();
+        builder.Services.AddHttpClient<IOpenAiCompatibleChatBackend, OpenAiCompatibleChatBackend>()
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+        builder.Services.AddHttpClient<RouterModelBundleService>()
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+        builder.Services.AddSingleton<IChatBackend, ChatBackendDispatcher>();
+        builder.Services.AddSingleton<IBertDifficultyRouter>(services => new BertDifficultyRouter(
+            options.AutoRouting.RouterModel,
+            services.GetRequiredService<ILogger<BertDifficultyRouter>>()));
+        builder.Services.AddSingleton<IAutoModelResolver, AutoModelResolver>();
         builder.Services.AddHttpClient<IAzureFoundryProxy, AzureFoundryProxy>();
         builder.Services.AddSingleton<ModelCatalog>();
         builder.Services.AddCors(cors =>
@@ -201,7 +252,14 @@ internal static class ProxyHost
                 .SetIsOriginAllowed(_ => true)
                 .AllowAnyHeader()
                 .AllowAnyMethod()
-                .WithExposedHeaders("x-copilot-proxy-cache"));
+                .WithExposedHeaders(
+                    "x-copilot-proxy-cache",
+                    "x-proxy-routed-provider",
+                    "x-proxy-routed-tier",
+                    "x-proxy-routed-model",
+                    "x-proxy-route-reason",
+                    "x-proxy-difficulty-score",
+                    "x-proxy-router-latency-ms"));
         });
 
         return builder.Build();
@@ -331,10 +389,16 @@ internal static class ProxyHost
     private static void ConfigureEndpoints(WebApplication app)
     {
         app.MapGet("/", () => Results.Text("Copilot Proxy is running"));
-        app.MapGet("/health", (ICopilotBackend backend) => Results.Json(new
+        app.MapGet("/health", (ICopilotBackend backend, IAutoModelResolver autoResolver) => Results.Json(new
         {
             status = "ok",
-            default_model = backend.DefaultModel
+            default_model = backend.DefaultModel,
+            auto_routing = new
+            {
+                enabled = autoResolver.IsEnabled,
+                virtual_model = autoResolver.VirtualModel,
+                uses_copilot = autoResolver.UsesCopilot
+            }
         }));
 
         OpenAiEndpoints.Map(app);

@@ -32,11 +32,16 @@
 
 ## Introduction
 
-Copilot Proxy is a security-hardened, cross-platform local server that
-translates OpenAI and Anthropic API requests into Microsoft Copilot SDK
-sessions. It lets tools that expect standard LLM APIs use models available
-through a GitHub Copilot subscription without requiring application-specific
-provider integration.
+Copilot Proxy is a modern, pure .NET 11, self-contained local server for OpenAI-
+and Anthropic-compatible clients. It keeps the core surface small, while including
+the operational essentials needed to use it: protected credentials, direct TLS,
+background installation, protocol translation, streaming, tools, model discovery,
+and Custom Provider endpoints.
+
+It can translate requests into Microsoft Copilot SDK sessions or send them to a
+custom OpenAI-compatible endpoint. Optional `router` mode adds straightforward
+complexity-based selection across cloud and local models without moving routing
+prompts or conversation history to another service.
 
 Its differentiator is the combination of the official SDK runtime, isolated
 per-request sessions, GitHub Enterprise Cloud data-residency routing, direct TLS,
@@ -103,7 +108,13 @@ turns out to matter in practice.
   Task Scheduler, with automatic restart and proactive re-authentication prompts
 - Optional bearer/`x-api-key` authentication, direct PFX/PEM TLS, developer
   certificate trust, and warnings for unsafe network binds
-- BYOK provider configuration and optional Azure AI Foundry passthrough
+- Custom Provider configuration and optional Azure AI Foundry passthrough
+- Optional in-process ONNX `router` model for quiet, practical three-tier
+  routing across Copilot-only, local-only OpenAI-compatible, and mixed
+  cloud/local models.
+  Copilot SDK `model: "auto"` remains a separate cloud-only option; `router` is
+  the proxy feature that can also use local providers. See
+  [Local Complexity-Based Auto-Routing](docs/auto-routing.md)
 - .NET 11, self-contained publishing, and validated Windows, macOS, and Linux
   binaries for x64 and ARM64
 - Production-style safeguards for a single-user local service: protocol error
@@ -120,10 +131,12 @@ details.
 
 ## Requirements
 
-- [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0)
-- [GitHub Copilot CLI](https://github.com/github/copilot-cli)
+- [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0) for source builds; released self-contained binaries do not need an installed SDK
+- [GitHub Copilot CLI](https://github.com/github/copilot-cli) when using Copilot targets or existing non-local modes; local-only `router` mode does not require it
 - A GitHub Copilot subscription for GitHub.com/GHE.com, or a GHES 3.22.3+
-  instance with an administrator-configured Copilot model provider for GHES mode
+  instance with an administrator-configured Copilot model provider for Copilot
+  targets. Local-only `router` configurations do not require a Copilot login;
+  mixed configurations require it only when a Copilot tier is selected
 
 The examples use shell-neutral `dotnet` commands. On Windows, use PowerShell or
 Command Prompt; the same `dotnet run`, login, and list-models syntax works in
@@ -542,17 +555,19 @@ unprotected listener to an untrusted network.
 ## Documentation
 
 - [Configuration](docs/configuration.md)
+- [Local Complexity-Based Auto-Routing](docs/auto-routing.md)
 - [API Compatibility](docs/api-compatibility.md)
 - [Session Isolation and
   Authentication](docs/session-isolation-and-authentication.md)
 - [Development and Publishing](docs/development.md)
+- [Third-Party Notices and RouteLLM Citation](THIRD_PARTY_NOTICES.md)
 
 ## Technologies
 
 - C# and .NET 11
 - ASP.NET Core Minimal APIs
 - Microsoft Copilot SDK v2
-- Microsoft ML tokenizers
+- ONNX Runtime and Microsoft ML tokenizers
 - System.CommandLine
 - xUnit and ASP.NET Core TestHost
 

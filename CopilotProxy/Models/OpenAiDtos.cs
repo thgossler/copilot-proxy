@@ -22,6 +22,7 @@ public sealed class OpenAiChatCompletionRequest
     [JsonPropertyName("response_format")] public OpenAiResponseFormat? ResponseFormat { get; set; }
     [JsonPropertyName("reasoning_effort")] public string? ReasoningEffort { get; set; }
     [JsonPropertyName("parallel_tool_calls")] public bool? ParallelToolCalls { get; set; }
+    [JsonPropertyName("metadata")] public JsonElement? Metadata { get; set; }
 }
 
 [JsonConverter(typeof(OpenAiChatMessageContentConverter))]

@@ -20,6 +20,7 @@ using Microsoft.AspNetCore.Http.Json;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace CopilotProxy.Tests;
 
@@ -71,6 +72,91 @@ public class ProxyApiIntegrationTests
         Assert.Equal("tool_calls", finishReason);
         Assert.Equal("get_weather", toolName);
         Assert.Equal(15, totalTokens);
+    }
+
+    [Theory]
+    [InlineData("/v1/chat/completions", "{\"model\":\"router\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}")]
+    [InlineData("/v1/completions", "{\"model\":\"router\",\"prompt\":\"hello\"}")]
+    [InlineData("/v1/responses", "{\"model\":\"router\",\"input\":\"hello\"}")]
+    [InlineData("/v1/messages", "{\"model\":\"router\",\"max_tokens\":32,\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}")]
+    public async Task Router_DispatchesOpenAiTargetAcrossGenerationApis(string path, string body)
+    {
+        var options = CreateAutoRoutingOptions();
+        var resolver = new AutoModelResolver(
+            options,
+            new FixedDifficultyRouter(0.1),
+            NullLogger<AutoModelResolver>.Instance);
+        var local = new FakeOpenAiCompatibleBackend();
+        await using var host = await TestHostBuilder.StartAsync(
+            new FakeBackend(),
+            options: options,
+            autoResolver: resolver,
+            openAiBackend: local);
+
+        var response = await host.GetTestClient().PostAsync(
+            path,
+            new StringContent(body, Encoding.UTF8, "application/json"));
+        var responseBody = await response.Content.ReadAsStringAsync();
+
+        response.EnsureSuccessStatusCode();
+        Assert.Contains("from-local", responseBody, StringComparison.Ordinal);
+        Assert.Equal("custom", response.Headers.GetValues("X-Proxy-Routed-Provider").Single());
+        Assert.Equal("low", response.Headers.GetValues("X-Proxy-Routed-Tier").Single());
+        Assert.Equal("local-small", response.Headers.GetValues("X-Proxy-Routed-Model").Single());
+        Assert.Equal("local-small", Assert.Single(local.Requests).Model);
+    }
+
+    [Fact]
+    public async Task Router_ModelListing_IsLocalOnlyWithoutCopilotDiscovery()
+    {
+        var backend = new FakeBackend();
+        var options = CreateAutoRoutingOptions();
+        options.AutoRouting.Targets.High = new AutoRoutingTarget { Provider = "custom", Model = "local-large" };
+        options.AutoRouting.Targets.Middle = null;
+        var resolver = new AutoModelResolver(
+            options,
+            new FixedDifficultyRouter(0.1),
+            NullLogger<AutoModelResolver>.Instance);
+        await using var host = await TestHostBuilder.StartAsync(backend, options: options, autoResolver: resolver);
+
+        var response = await host.GetTestClient().GetAsync("/v1/models");
+        var body = await response.Content.ReadAsStringAsync();
+
+        response.EnsureSuccessStatusCode();
+        Assert.Contains("\"id\":\"router\"", body, StringComparison.Ordinal);
+        Assert.Equal(0, backend.ModelListCalls);
+    }
+
+    [Fact]
+    public async Task CopilotAuto_BypassesProxyResolver()
+    {
+        CopilotChatRequest? captured = null;
+        var backend = new FakeBackend
+        {
+            ChatResultFactory = request =>
+            {
+                captured = request;
+                return new CopilotChatResult { Model = request.Model ?? "unknown", Content = "from-copilot-auto" };
+            }
+        };
+        backend.Models.Add(new Model { Id = "auto", Name = "Copilot Auto" });
+        var options = CreateAutoRoutingOptions();
+        var resolver = new AutoModelResolver(
+            options,
+            new FixedDifficultyRouter(0.9),
+            NullLogger<AutoModelResolver>.Instance);
+        await using var host = await TestHostBuilder.StartAsync(backend, options: options, autoResolver: resolver);
+
+        var response = await host.GetTestClient().PostAsJsonAsync("/v1/chat/completions", new
+        {
+            model = "auto",
+            messages = new[] { new { role = "user", content = "hello" } }
+        });
+
+        response.EnsureSuccessStatusCode();
+        Assert.Equal("auto", captured?.Model);
+        Assert.Null(captured?.UpstreamProvider);
+        Assert.False(response.Headers.Contains("X-Proxy-Routed-Model"));
     }
 
     [Fact]
@@ -1326,6 +1412,7 @@ public class ProxyApiIntegrationTests
         public string? DefaultModel { get; set; } = "model-a";
         public Func<CopilotChatRequest, CopilotChatResult>? ChatResultFactory { get; set; }
         public Action<IProgress<string>?, IProgress<CopilotToolCallDelta>?, IProgress<string>?>? OnStream { get; set; }
+        public int ModelListCalls { get; private set; }
 
         public List<Model> Models { get; } =
         [
@@ -1347,6 +1434,7 @@ public class ProxyApiIntegrationTests
 
         public Task<IReadOnlyList<Model>> ListModelsAsync(CancellationToken cancellationToken)
         {
+            ModelListCalls++;
             return Task.FromResult<IReadOnlyList<Model>>(Models);
         }
 
@@ -1383,6 +1471,75 @@ public class ProxyApiIntegrationTests
         }
     };
 
+    private static ProxyOptions CreateAutoRoutingOptions()
+    {
+        return new ProxyOptions
+        {
+            AutoRouting = new AutoRoutingOptions
+            {
+                Enabled = true,
+                Targets = new AutoRoutingTargetOptions
+                {
+                    Low = new AutoRoutingTarget { Provider = "custom", Model = "local-small" },
+                    Middle = new AutoRoutingTarget { Provider = "copilot", Model = "model-a" },
+                    High = new AutoRoutingTarget { Provider = "copilot", Model = "auto" }
+                },
+                Providers = new AutoRoutingProviderOptions
+                {
+                    Custom = new AutoRoutingCustomProviderOptions { BaseUrl = "http://127.0.0.1:8080/v1" }
+                }
+            }
+        };
+    }
+
+    private sealed class FixedDifficultyRouter : IBertDifficultyRouter
+    {
+        private readonly double _score;
+
+        public FixedDifficultyRouter(double score)
+        {
+            _score = score;
+        }
+
+        public bool IsAvailable => true;
+        public Task<DifficultyPrediction> PredictStrongWinRateAsync(string prompt, CancellationToken cancellationToken) =>
+            Task.FromResult(new DifficultyPrediction(_score, TimeSpan.FromMilliseconds(1)));
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class DisabledAutoModelResolver : IAutoModelResolver
+    {
+        public bool IsEnabled => false;
+        public bool UsesCopilot => true;
+        public string VirtualModel => "router";
+        public bool IsRouterModel(string? model) => false;
+        public Task<AutoRoutingDecision> ResolveAsync(AutoRoutingResolutionRequest request, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("Auto-routing is disabled in this test.");
+    }
+
+    private sealed class FakeOpenAiCompatibleBackend : IOpenAiCompatibleChatBackend
+    {
+        public List<CopilotChatRequest> Requests { get; } = [];
+
+        public Task<CopilotChatResult> ChatAsync(
+            CopilotChatRequest request,
+            IProgress<string>? textStream,
+            IProgress<CopilotToolCallDelta>? toolDeltaStream,
+            IProgress<string>? reasoningStream,
+            CancellationToken cancellationToken)
+        {
+            Requests.Add(request);
+            textStream?.Report("from-local");
+            return Task.FromResult(new CopilotChatResult
+            {
+                Model = request.Model ?? "local",
+                Content = "from-local"
+            });
+        }
+    }
+
     private sealed class FakeAzureFoundryProxy : IAzureFoundryProxy
     {
         public bool Enabled { get; set; }
@@ -1418,7 +1575,9 @@ public class ProxyApiIntegrationTests
         public static async Task<WebApplication> StartAsync(
             ICopilotBackend backend,
             IAzureFoundryProxy? azureProxy = null,
-            ProxyOptions? options = null)
+            ProxyOptions? options = null,
+            IAutoModelResolver? autoResolver = null,
+            IOpenAiCompatibleChatBackend? openAiBackend = null)
         {
             options ??= new ProxyOptions { Host = "127.0.0.1", Port = 31415 };
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
@@ -1426,6 +1585,11 @@ public class ProxyApiIntegrationTests
             builder.Services.Configure<JsonOptions>(_ => { });
             builder.Services.AddSingleton(options);
             builder.Services.AddSingleton<ICopilotBackend>(backend);
+            builder.Services.AddSingleton<IOpenAiCompatibleChatBackend>(openAiBackend ?? new FakeOpenAiCompatibleBackend());
+            builder.Services.AddSingleton<IChatBackend>(services => new ChatBackendDispatcher(
+                backend,
+                services.GetRequiredService<IOpenAiCompatibleChatBackend>()));
+            builder.Services.AddSingleton<IAutoModelResolver>(autoResolver ?? new DisabledAutoModelResolver());
             builder.Services.AddSingleton<ModelCatalog>();
             builder.Services.AddSingleton<IAzureFoundryProxy>(azureProxy ?? new FakeAzureFoundryProxy());
 

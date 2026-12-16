@@ -18,21 +18,32 @@
     <PackageReference Include="Microsoft.Copilot.SDK" Version="2.0.12" />
     <PackageReference Include="Microsoft.Bcl.Memory" Version="11.0.1" />
     <PackageReference Include="Microsoft.Extensions.AI.Abstractions" Version="11.1.0" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.32.0" />
     <PackageReference Include="Microsoft.ML.Tokenizers" Version="3.0.0" />
     <PackageReference Include="Microsoft.ML.Tokenizers.Data.O200kBase" Version="3.0.0" />
     <PackageReference Include="Microsoft.ML.Tokenizers.Data.Cl100kBase" Version="3.0.0" />
     <PackageReference Include="System.CommandLine" Version="3.0.1" />
   </ItemGroup>
 
-  <Target Name="CopyCompleteCopilotRuntimeToPublish"
-          AfterTargets="Publish"
-          Condition="'$(RuntimeIdentifier)' != '' and Exists('$(OutDir)runtimes/$(RuntimeIdentifier)/native')">
+  <ItemGroup>
+    <Content Include="../THIRD_PARTY_NOTICES.md"
+             Link="THIRD_PARTY_NOTICES.md"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('../Models/Router/model_quantized.onnx')">
+    <Content Include="../Models/Router/**"
+             Link="Models/Router/%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="Never" />
+  </ItemGroup>
+
+  <Target Name="CopyCompleteCopilotRuntimeToPublish" AfterTargets="Publish" Condition="'$(RuntimeIdentifier)' != '' and Exists('$(OutDir)runtimes/$(RuntimeIdentifier)/native')">
     <ItemGroup>
       <_CompleteCopilotRuntime Include="$(OutDir)runtimes/$(RuntimeIdentifier)/native/**/*" />
     </ItemGroup>
-    <Copy SourceFiles="@(_CompleteCopilotRuntime)"
-          DestinationFiles="@(_CompleteCopilotRuntime->'$(PublishDir)runtimes/$(RuntimeIdentifier)/native/%(RecursiveDir)%(Filename)%(Extension)')"
-          SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_CompleteCopilotRuntime)" DestinationFiles="@(_CompleteCopilotRuntime->'$(PublishDir)runtimes/$(RuntimeIdentifier)/native/%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
   </Target>
 
 </Project>

@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using CopilotProxy.Services;
 using Microsoft.Copilot;
+using Microsoft.Copilot.Rpc;
 
 namespace CopilotProxy.Endpoints;
 
@@ -21,22 +22,27 @@ public static class OpenAiResponsesEndpoint
 
     public static void Map(WebApplication app)
     {
-        app.MapPost("/v1/responses", async (HttpContext context, ICopilotBackend backend, ModelCatalog catalog, IAzureFoundryProxy azureProxy, CancellationToken ct) =>
+        app.MapPost("/v1/responses", async (HttpContext context, IChatBackend backend, ModelCatalog catalog, IAzureFoundryProxy azureProxy, IAutoModelResolver autoResolver, CancellationToken ct) =>
         {
             var rawBody = await ReadBodyAsync(context.Request, ct);
             using var doc = ApiRequestParser.ParseDocument(rawBody);
             var root = doc.RootElement;
 
             var requestedModel = GetOptionalString(root, "model");
-            var localModel = await catalog.FindModelAsync(requestedModel, ct);
-            if (localModel == null && !string.IsNullOrWhiteSpace(requestedModel) && azureProxy.CanRoute(requestedModel))
+            var isRouterModel = autoResolver.IsRouterModel(requestedModel);
+            if (!isRouterModel)
             {
-                await azureProxy.ProxyAsync(context, "responses", requestedModel, rawBody, ct);
-                return;
-            }
-            if (localModel == null)
-            {
-                throw new ApiException(404, "model_not_found", $"Model '{requestedModel}' is not available via GitHub Copilot.");
+                var directModel = await catalog.FindModelAsync(requestedModel, ct);
+                if (directModel == null && !string.IsNullOrWhiteSpace(requestedModel) && azureProxy.CanRoute(requestedModel))
+                {
+                    await azureProxy.ProxyAsync(context, "responses", requestedModel, rawBody, ct);
+                    return;
+                }
+                if (directModel == null)
+                {
+                    throw new ApiException(404, "model_not_found", $"Model '{requestedModel}' is not available via GitHub Copilot.");
+                }
+                requestedModel = directModel.Id ?? directModel.Name ?? requestedModel;
             }
 
             var previousResponseId = GetOptionalString(root, "previous_response_id");
@@ -47,7 +53,7 @@ public static class OpenAiResponsesEndpoint
                     "invalid_request_error");
             }
 
-            var resolvedModel = localModel.Id ?? localModel.Name ?? requestedModel ?? "unknown";
+            var resolvedModel = requestedModel ?? "unknown";
             CopilotChatRequest chatRequest;
             HashSet<string> customTools;
             try
@@ -62,7 +68,24 @@ public static class OpenAiResponsesEndpoint
             {
                 throw new ApiException(400, "invalid_request_error", "'input' must contain at least one supported item.", "invalid_request_error");
             }
-            ModelRequestNormalizer.Apply(chatRequest, localModel);
+            var routingDecision = await AutoRoutingHttp.ResolveAsync(
+                context,
+                autoResolver,
+                chatRequest,
+                ct,
+                root.TryGetProperty("metadata", out var responseMetadata) ? responseMetadata : null);
+            Model? localModel = null;
+            if (routingDecision?.Target.Provider == AutoRoutingProvider.Copilot || routingDecision == null)
+            {
+                localModel = await catalog.FindModelAsync(chatRequest.Model, ct);
+                if (localModel == null)
+                {
+                    throw new ApiException(404, "model_not_found", $"Model '{chatRequest.Model}' is not available via GitHub Copilot.");
+                }
+                chatRequest.Model = localModel.Id ?? localModel.Name ?? chatRequest.Model;
+                ModelRequestNormalizer.Apply(chatRequest, localModel);
+            }
+            resolvedModel = chatRequest.Model ?? resolvedModel;
             chatRequest.RequestHeaders = RequestHeaderForwarder.Extract(context.Request.Headers);
 
             var stream = root.TryGetProperty("stream", out var s) && s.ValueKind == JsonValueKind.True;
@@ -107,7 +130,7 @@ public static class OpenAiResponsesEndpoint
 
     private static async Task StreamAsync(
         HttpContext context,
-        ICopilotBackend backend,
+        IChatBackend backend,
         CopilotChatRequest chatRequest,
         HashSet<string> customTools,
         string model,

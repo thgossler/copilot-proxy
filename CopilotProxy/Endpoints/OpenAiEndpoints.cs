@@ -13,9 +13,11 @@ public static class OpenAiEndpoints
 {
     public static void Map(WebApplication app)
     {
-        app.MapGet("/v1/models", async (HttpContext context, ModelCatalog catalog, IAzureFoundryProxy azureProxy, CancellationToken ct) =>
+        app.MapGet("/v1/models", async (HttpContext context, ModelCatalog catalog, IAzureFoundryProxy azureProxy, IAutoModelResolver autoResolver, CancellationToken ct) =>
         {
-            var models = await catalog.GetModelsAsync(ct);
+            var models = autoResolver.IsEnabled && !autoResolver.UsesCopilot
+                ? Array.Empty<Model>()
+                : await catalog.GetModelsAsync(ct);
             var anthropicShape = ApiErrorResponder.DetectStyle(context.Request) == ApiStyle.Anthropic;
 
             var local = models.Select(m =>
@@ -35,6 +37,9 @@ public static class OpenAiEndpoints
             }).ToList();
 
             var combined = local
+                .Concat(autoResolver.IsEnabled
+                    ? [new { id = autoResolver.VirtualModel, name = autoResolver.VirtualModel, vision = false, contextWindow = (long?)null, maxPrompt = (long?)null, maxOutput = (long?)null }]
+                    : [])
                 .Concat(azureProxy.IsEnabled
                     ? azureProxy.Deployments.Select(d => new { id = d, name = d, vision = false, contextWindow = (long?)null, maxPrompt = (long?)null, maxOutput = (long?)null })
                     : [])
@@ -75,27 +80,50 @@ public static class OpenAiEndpoints
             return Results.Json(new { @object = "list", data = openAiData });
         });
 
-        app.MapPost("/v1/chat/completions", async (HttpContext context, ICopilotBackend backend, ModelCatalog catalog, IAzureFoundryProxy azureProxy, CancellationToken ct) =>
+        app.MapPost("/v1/chat/completions", async (HttpContext context, IChatBackend backend, ModelCatalog catalog, IAzureFoundryProxy azureProxy, IAutoModelResolver autoResolver, CancellationToken ct) =>
         {
             var rawBody = await ReadBodyAsStringAsync(context.Request, ct);
             var request = DeserializeChatRequest(rawBody);
             ValidateChatRequest(request);
-            var localModel = await catalog.FindModelAsync(request.Model, ct);
-            if (localModel == null && !string.IsNullOrWhiteSpace(request.Model) && azureProxy.CanRoute(request.Model))
+
+            Model? localModel;
+            var chatRequest = BuildChatRequest(request, request.Model ?? string.Empty);
+            var routingDecision = await AutoRoutingHttp.ResolveAsync(context, autoResolver, chatRequest, ct, request.Metadata);
+            if (routingDecision?.Target.Provider == AutoRoutingProvider.Copilot)
             {
-                await azureProxy.ProxyAsync(context, "chat/completions", request.Model, rawBody, ct);
-                return;
+                localModel = await catalog.FindModelAsync(chatRequest.Model, ct);
             }
-            if (localModel == null)
+            else if (routingDecision?.Target.Provider == AutoRoutingProvider.Custom)
+            {
+                localModel = null;
+            }
+            else
+            {
+                localModel = await catalog.FindModelAsync(request.Model, ct);
+                if (localModel == null && !string.IsNullOrWhiteSpace(request.Model) && azureProxy.CanRoute(request.Model))
+                {
+                    await azureProxy.ProxyAsync(context, "chat/completions", request.Model, rawBody, ct);
+                    return;
+                }
+                if (localModel != null)
+                {
+                    chatRequest.Model = localModel.Id ?? localModel.Name ?? request.Model;
+                }
+            }
+
+            if (routingDecision == null && localModel == null ||
+                routingDecision?.Target.Provider == AutoRoutingProvider.Copilot && localModel == null)
             {
                 throw new ApiException(
                     404,
                     "model_not_found",
-                    $"Model '{request.Model}' is not available in local Copilot models and is not configured for Azure Foundry fallback.");
+                    $"Model '{chatRequest.Model ?? request.Model}' is not available in local Copilot models and is not configured for Azure Foundry fallback.");
             }
 
-            var chatRequest = BuildChatRequest(request, localModel);
-            ModelRequestNormalizer.Apply(chatRequest, localModel);
+            if (localModel != null)
+            {
+                ModelRequestNormalizer.Apply(chatRequest, localModel);
+            }
             chatRequest.RequestHeaders = RequestHeaderForwarder.Extract(context.Request.Headers);
 
             if (request.Stream)
@@ -107,7 +135,7 @@ public static class OpenAiEndpoints
             await BufferedChatAsync(context, backend, chatRequest, ct);
         });
 
-        app.MapPost("/v1/completions", async (HttpContext context, ICopilotBackend backend, ModelCatalog catalog, IAzureFoundryProxy azureProxy, CancellationToken ct) =>
+        app.MapPost("/v1/completions", async (HttpContext context, IChatBackend backend, ModelCatalog catalog, IAzureFoundryProxy azureProxy, IAutoModelResolver autoResolver, CancellationToken ct) =>
         {
             var rawBody = await ReadBodyAsStringAsync(context.Request, ct);
             var request = ApiRequestParser.Deserialize<OpenAiCompletionRequest>(rawBody, JsonOpts);
@@ -115,23 +143,13 @@ public static class OpenAiEndpoints
             {
                 throw new ApiException(400, "invalid_request_error", "'prompt' is required.", "invalid_request_error");
             }
-            var localModel = await catalog.FindModelAsync(request.Model, ct);
-            if (localModel == null && !string.IsNullOrWhiteSpace(request.Model) && azureProxy.CanRoute(request.Model))
-            {
-                await azureProxy.ProxyAsync(context, "completions", request.Model, rawBody, ct);
-                return;
-            }
-            if (localModel == null)
-            {
-                throw new ApiException(404, "model_not_found", $"Model '{request.Model}' is not available via GitHub Copilot.");
-            }
 
             var chatRequest = new CopilotChatRequest
             {
-                Model = localModel.Id ?? localModel.Name ?? request.Model,
+                Model = request.Model,
                 Messages = new List<ChatMessage>
                 {
-                    new() { Role = "user", Content = request.Prompt ?? string.Empty }
+                    new() { Role = "user", Content = request.Prompt }
                 },
                 SamplingHints = new SamplingHints
                 {
@@ -139,7 +157,40 @@ public static class OpenAiEndpoints
                     MaxTokens = request.MaxTokens
                 }
             };
-            ModelRequestNormalizer.Apply(chatRequest, localModel);
+            var routingDecision = await AutoRoutingHttp.ResolveAsync(context, autoResolver, chatRequest, ct);
+            Model? localModel;
+            if (routingDecision?.Target.Provider == AutoRoutingProvider.Copilot)
+            {
+                localModel = await catalog.FindModelAsync(chatRequest.Model, ct);
+            }
+            else if (routingDecision?.Target.Provider == AutoRoutingProvider.Custom)
+            {
+                localModel = null;
+            }
+            else
+            {
+                localModel = await catalog.FindModelAsync(request.Model, ct);
+                if (localModel == null && !string.IsNullOrWhiteSpace(request.Model) && azureProxy.CanRoute(request.Model))
+                {
+                    await azureProxy.ProxyAsync(context, "completions", request.Model, rawBody, ct);
+                    return;
+                }
+                if (localModel != null)
+                {
+                    chatRequest.Model = localModel.Id ?? localModel.Name ?? request.Model;
+                }
+            }
+
+            if (routingDecision == null && localModel == null ||
+                routingDecision?.Target.Provider == AutoRoutingProvider.Copilot && localModel == null)
+            {
+                throw new ApiException(404, "model_not_found", $"Model '{chatRequest.Model ?? request.Model}' is not available via GitHub Copilot.");
+            }
+            if (localModel != null)
+            {
+                ModelRequestNormalizer.Apply(chatRequest, localModel);
+            }
+            chatRequest.RequestHeaders = RequestHeaderForwarder.Extract(context.Request.Headers);
 
             if (request.Stream)
             {
@@ -228,7 +279,7 @@ public static class OpenAiEndpoints
         });
     }
 
-    private static CopilotChatRequest BuildChatRequest(OpenAiChatCompletionRequest request, Model localModel)
+    private static CopilotChatRequest BuildChatRequest(OpenAiChatCompletionRequest request, string resolvedModel)
     {
         var systemMessages = new List<string>();
         var messages = new List<ChatMessage>();
@@ -270,7 +321,7 @@ public static class OpenAiEndpoints
 
         return new CopilotChatRequest
         {
-            Model = localModel.Id ?? localModel.Name,
+            Model = resolvedModel,
             Messages = messages,
             SystemMessages = systemMessages,
             Attachments = attachments,
@@ -300,7 +351,7 @@ public static class OpenAiEndpoints
         };
     }
 
-    private static async Task BufferedChatAsync(HttpContext context, ICopilotBackend backend, CopilotChatRequest chatRequest, CancellationToken ct)
+    private static async Task BufferedChatAsync(HttpContext context, IChatBackend backend, CopilotChatRequest chatRequest, CancellationToken ct)
     {
         var result = await backend.ChatAsync(chatRequest, null, null, null, ct);
         var toolCalls = ToOpenAiToolCalls(result.ToolCalls);
@@ -338,7 +389,7 @@ public static class OpenAiEndpoints
         await context.Response.WriteAsJsonAsync(response, ct);
     }
 
-    private static async Task StreamChatAsync(HttpContext context, ICopilotBackend backend, CopilotChatRequest chatRequest, CancellationToken ct)
+    private static async Task StreamChatAsync(HttpContext context, IChatBackend backend, CopilotChatRequest chatRequest, CancellationToken ct)
     {
         context.Response.Headers.ContentType = "text/event-stream";
         context.Response.Headers.CacheControl = "no-cache";

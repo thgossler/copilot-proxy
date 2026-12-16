@@ -5,6 +5,7 @@ using System.Text.Json;
 using CopilotProxy.Models;
 using CopilotProxy.Services;
 using Microsoft.Copilot;
+using Microsoft.Copilot.Rpc;
 
 namespace CopilotProxy.Endpoints;
 
@@ -14,30 +15,50 @@ public static class AnthropicEndpoints
 
     public static void Map(WebApplication app)
     {
-        app.MapPost("/v1/messages", async (HttpContext context, ICopilotBackend backend, ModelCatalog catalog, IAzureFoundryProxy azureProxy, CancellationToken ct) =>
+        app.MapPost("/v1/messages", async (HttpContext context, IChatBackend backend, ModelCatalog catalog, IAzureFoundryProxy azureProxy, IAutoModelResolver autoResolver, CancellationToken ct) =>
         {
             var rawBody = await ReadBodyAsStringAsync(context.Request, ct);
             var request = ApiRequestParser.Deserialize<AnthropicMessagesRequest>(rawBody, JsonOpts);
             ValidateMessages(request);
 
-            var localModel = await catalog.FindModelAsync(request.Model, ct);
-            if (localModel == null && !string.IsNullOrWhiteSpace(request.Model) && azureProxy.CanRoute(request.Model))
+            var isRouterModel = autoResolver.IsRouterModel(request.Model);
+            Model? localModel = null;
+            var resolvedModel = request.Model ?? "unknown";
+            if (!isRouterModel)
             {
-                await azureProxy.ProxyAsync(context, "messages", request.Model, rawBody, ct);
-                return;
-            }
-            if (localModel == null)
-            {
-                throw new ApiException(
-                    404,
-                    "not_found_error",
-                    $"Model '{request.Model}' is not available via GitHub Copilot.",
-                    "not_found_error");
+                localModel = await catalog.FindModelAsync(request.Model, ct);
+                if (localModel == null && !string.IsNullOrWhiteSpace(request.Model) && azureProxy.CanRoute(request.Model))
+                {
+                    await azureProxy.ProxyAsync(context, "messages", request.Model, rawBody, ct);
+                    return;
+                }
+                if (localModel == null)
+                {
+                    throw new ApiException(
+                        404,
+                        "not_found_error",
+                        $"Model '{request.Model}' is not available via GitHub Copilot.",
+                        "not_found_error");
+                }
+                resolvedModel = localModel.Id ?? localModel.Name ?? resolvedModel;
             }
 
-            var resolvedModel = localModel.Id ?? localModel.Name ?? request.Model ?? "unknown";
             var (chatRequest, cacheControlSeen) = AnthropicMapper.BuildChatRequest(request, resolvedModel);
-            ModelRequestNormalizer.Apply(chatRequest, localModel);
+            var routingDecision = await AutoRoutingHttp.ResolveAsync(context, autoResolver, chatRequest, ct, request.Metadata);
+            if (routingDecision?.Target.Provider == AutoRoutingProvider.Copilot)
+            {
+                localModel = await catalog.FindModelAsync(chatRequest.Model, ct);
+                if (localModel == null)
+                {
+                    throw new ApiException(404, "not_found_error", $"Model '{chatRequest.Model}' is not available via GitHub Copilot.", "not_found_error");
+                }
+                chatRequest.Model = localModel.Id ?? localModel.Name ?? chatRequest.Model;
+            }
+            if (localModel != null)
+            {
+                ModelRequestNormalizer.Apply(chatRequest, localModel);
+            }
+            resolvedModel = chatRequest.Model ?? resolvedModel;
             chatRequest.RequestHeaders = RequestHeaderForwarder.Extract(context.Request.Headers);
 
             if (cacheControlSeen)
@@ -88,7 +109,7 @@ public static class AnthropicEndpoints
 
     private static async Task StreamAsync(
         HttpContext context,
-        ICopilotBackend backend,
+        IChatBackend backend,
         CopilotChatRequest chatRequest,
         AnthropicMessagesRequest originalRequest,
         CancellationToken ct)

@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 using System.CommandLine;
+using System.IO.Compression;
+using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
 using CopilotProxy.Cli;
@@ -286,13 +289,644 @@ public class CompatibilityTests
         Assert.Equal(7, resp.Usage.OutputTokens);
     }
 
-    [Fact]
-    public void ByokProviderOptions_IsConfigured_RequiresType()
+    [Theory]
+    [InlineData("custom:small", null, "custom:large", false)]
+    [InlineData("custom:small", null, "copilot:large", false)]
+    [InlineData("copilot:small", null, "copilot:large", true)]
+    [InlineData(null, null, null, true)]
+    public void ProxyHost_DefersCopilotStartupForLocalAndMixedRouting(
+        string? low,
+        string? middle,
+        string? high,
+        bool expected)
     {
-        var empty = new ByokProviderOptions();
+        var options = new ProxyOptions
+        {
+            AutoRouting = new AutoRoutingOptions
+            {
+                Enabled = low != null || middle != null || high != null,
+                Targets = new AutoRoutingTargetOptions
+                {
+                    Low = low == null ? null : AutoRoutingConfiguration.ParseTarget(low, "low"),
+                    Middle = middle == null ? null : AutoRoutingConfiguration.ParseTarget(middle, "middle"),
+                    High = high == null ? null : AutoRoutingConfiguration.ParseTarget(high, "high")
+                }
+            }
+        };
+
+        Assert.Equal(expected, ProxyHost.ShouldStartCopilotAtStartup(options));
+    }
+
+    [Fact]
+    public void CopilotRuntimeConfiguration_RejectsCustomProviderWithCopilotAutoRoutingTargets()
+    {
+        var options = new ProxyOptions
+        {
+            Custom = new CustomProviderOptions { Type = "openai", BaseUrl = "http://127.0.0.1:8080/v1" },
+            AutoRouting = new AutoRoutingOptions
+            {
+                Enabled = true,
+                Targets = new AutoRoutingTargetOptions
+                {
+                    Low = new AutoRoutingTarget { Provider = "custom", Model = "small" },
+                    High = new AutoRoutingTarget { Provider = "copilot", Model = "large" }
+                },
+                Providers = new AutoRoutingProviderOptions
+                {
+                    Custom = new AutoRoutingCustomProviderOptions { BaseUrl = "http://127.0.0.1:8080/v1" }
+                }
+            }
+        };
+
+        var exception = Assert.Throws<ArgumentException>(() => CopilotRuntimeConfiguration.ValidateConfiguration(options));
+        Assert.Contains("process-wide custom provider", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CustomProviderOptions_DoNotAcceptLegacyByokCliNames()
+    {
+        var options = new ProxyCommandLineOptions();
+        var root = new RootCommand();
+        foreach (var option in options.All) root.Add(option);
+
+        var parse = root.Parse([
+            "--byok-provider-type", "openai",
+            "--byok-provider-base-url", "http://127.0.0.1:8080/v1"
+        ]);
+
+        Assert.NotEmpty(parse.Errors);
+    }
+
+    [Fact]
+    public void AutoRoutingCli_BindsFlagTargetsAndCreatesExplicitConfig()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"copilot-proxy-cli-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var configPath = Path.Combine(directory, "router.json");
+            var options = new ProxyCommandLineOptions();
+            var root = new RootCommand();
+            foreach (var option in options.All) root.Add(option);
+            var parse = root.Parse(
+            [
+                "--auto-routing",
+                "--auto-routing-low", "custom:small",
+                "--auto-routing-high", "copilot:auto",
+                "--auto-routing-low-context-tokens", "262144",
+                "--auto-routing-high-context-tokens", "1048576",
+                "--auto-routing-output-reserve-tokens", "8192",
+                "--custom-provider-base-url", "http://127.0.0.1:8080/v1",
+                "--auto-routing-init", configPath
+            ]);
+
+            Assert.Empty(parse.Errors);
+            var bound = options.Bind(parse);
+
+            Assert.True(bound.AutoRouting.Enabled);
+            Assert.Equal("router", bound.AutoRouting.VirtualModel);
+            Assert.Equal("small", bound.AutoRouting.Targets.Low?.Model);
+            Assert.Equal(262144, bound.AutoRouting.Targets.Low?.ContextWindowTokens);
+            Assert.Equal("auto", bound.AutoRouting.Targets.High?.Model);
+            Assert.Equal(1048576, bound.AutoRouting.Targets.High?.ContextWindowTokens);
+            Assert.Equal(8192, bound.AutoRouting.Context.DefaultOutputReserveTokens);
+            Assert.Equal("http://127.0.0.1:8080/v1", bound.AutoRouting.Providers.Custom.BaseUrl);
+            Assert.False(bound.Custom.IsConfigured);
+            Assert.True(File.Exists(configPath));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void AutoRoutingConfiguration_ReservesCopilotAutoModelName()
+    {
+        var options = new AutoRoutingOptions
+        {
+            VirtualModel = "auto",
+            Targets = new AutoRoutingTargetOptions
+            {
+                Low = new AutoRoutingTarget { Provider = "custom", Model = "small" },
+                High = new AutoRoutingTarget { Provider = "copilot", Model = "large" }
+            }
+        };
+
+        Assert.Throws<ArgumentException>(() => AutoRoutingConfiguration.BuildPolicy(options));
+        Assert.Equal("router", new AutoRoutingOptions().VirtualModel);
+    }
+
+    [Fact]
+    public void AutoRoutingConfiguration_ParsesMixedTargetsAndRequiresTwoDistinctTargets()
+    {
+        var options = new AutoRoutingOptions
+        {
+            Targets = new AutoRoutingTargetOptions
+            {
+                Low = AutoRoutingConfiguration.ParseTarget("custom:qwen", "low"),
+                Middle = AutoRoutingConfiguration.ParseTarget("copilot:gpt", "middle")
+            }
+        };
+
+        Assert.Throws<ArgumentException>(() =>
+            AutoRoutingConfiguration.ParseTarget("openai:qwen", "low"));
+        var policy = AutoRoutingConfiguration.BuildPolicy(options);
+
+        Assert.True(policy.IsEnabled);
+        Assert.True(policy.UsesCustom);
+        Assert.True(policy.UsesCopilot);
+        Assert.Equal(AutoRoutingTier.Middle, policy.FallbackTier);
+
+        options.Targets.Middle = null;
+        Assert.False(AutoRoutingConfiguration.BuildPolicy(options).IsEnabled);
+        AutoRoutingConfiguration.Validate(options);
+    }
+
+    [Theory]
+    [InlineData(0.2, AutoRoutingTier.Low)]
+    [InlineData(0.5, AutoRoutingTier.Middle)]
+    [InlineData(0.8, AutoRoutingTier.High)]
+    public async Task AutoModelResolver_SelectsTierByDifficulty(double score, AutoRoutingTier expected)
+    {
+        var router = new FakeDifficultyRouter(score);
+        var resolver = CreateAutoResolver(router);
+
+        var decision = await resolver.ResolveAsync(
+            new AutoRoutingResolutionRequest(
+                [new AutoRoutingHistoryMessage("user", "Classify this request")],
+                "conversation-score",
+                false),
+            CancellationToken.None);
+
+        Assert.Equal(expected, decision.Tier);
+        Assert.Equal("score", decision.Reason);
+        Assert.Equal(score, decision.StrongWinRate);
+    }
+
+    [Fact]
+    public async Task AutoModelResolver_EscalatesRetriesWithoutScoring()
+    {
+        var router = new FakeDifficultyRouter(0.1);
+        var resolver = CreateAutoResolver(router);
+
+        var decision = await resolver.ResolveAsync(
+            new AutoRoutingResolutionRequest(
+                [new AutoRoutingHistoryMessage("user", "It still failing and the same error appears")],
+                "conversation-retry",
+                false),
+            CancellationToken.None);
+
+        Assert.Equal(AutoRoutingTier.High, decision.Tier);
+        Assert.Equal("retry-keyword", decision.Reason);
+        Assert.Equal(0, router.PredictionCount);
+    }
+
+    [Fact]
+    public async Task AutoModelResolver_EscalatesTurnDepthAndRemainsSticky()
+    {
+        var router = new FakeDifficultyRouter(0.1);
+        var resolver = CreateAutoResolver(router);
+        var history = new[]
+        {
+            new AutoRoutingHistoryMessage("user", "first"),
+            new AutoRoutingHistoryMessage("assistant", "answer"),
+            new AutoRoutingHistoryMessage("user", "second"),
+            new AutoRoutingHistoryMessage("assistant", "answer"),
+            new AutoRoutingHistoryMessage("user", "third"),
+            new AutoRoutingHistoryMessage("assistant", "answer"),
+            new AutoRoutingHistoryMessage("user", "fourth")
+        };
+
+        var escalated = await resolver.ResolveAsync(
+            new AutoRoutingResolutionRequest(history, "conversation-turns", false),
+            CancellationToken.None);
+        var sticky = await resolver.ResolveAsync(
+            new AutoRoutingResolutionRequest(
+                [new AutoRoutingHistoryMessage("user", "a simple follow-up")],
+                "conversation-turns",
+                false),
+            CancellationToken.None);
+
+        Assert.Equal(AutoRoutingTier.Middle, escalated.Tier);
+        Assert.Equal("turn-limit-middle", escalated.Reason);
+        Assert.Equal(AutoRoutingTier.Middle, sticky.Tier);
+        Assert.Equal("sticky", sticky.Reason);
+        Assert.Equal(0, router.PredictionCount);
+    }
+
+    [Fact]
+    public async Task AutoModelResolver_PromotesLowToMiddleWhenContextDoesNotFit()
+    {
+        var resolverOptions = new ProxyOptions
+        {
+            AutoRouting = new AutoRoutingOptions
+            {
+                Enabled = true,
+                Targets = new AutoRoutingTargetOptions
+                {
+                    Low = new AutoRoutingTarget { Provider = "custom", Model = "small", ContextWindowTokens = 256_000 },
+                    Middle = new AutoRoutingTarget { Provider = "custom", Model = "medium", ContextWindowTokens = 800_000 },
+                    High = new AutoRoutingTarget { Provider = "custom", Model = "large", ContextWindowTokens = 1_000_000 }
+                },
+                Providers = new AutoRoutingProviderOptions
+                {
+                    Custom = new AutoRoutingCustomProviderOptions { BaseUrl = "http://127.0.0.1:8080/v1" }
+                }
+            }
+        };
+        var resolver = new AutoModelResolver(
+            resolverOptions,
+            new FakeDifficultyRouter(0.1),
+            NullLogger<AutoModelResolver>.Instance);
+
+        var decision = await resolver.ResolveAsync(
+            new AutoRoutingResolutionRequest(
+                [new AutoRoutingHistoryMessage("user", "large context")],
+                null,
+                false,
+                EstimatedPromptTokens: 300_000),
+            CancellationToken.None);
+
+        Assert.Equal(AutoRoutingTier.Middle, decision.Tier);
+        Assert.Equal("medium", decision.Target.Model);
+        Assert.Equal("score-context-promotion", decision.Reason);
+    }
+
+    [Fact]
+    public async Task AutoModelResolver_RejectsWhenNoConfiguredTierFitsContext()
+    {
+        var resolverOptions = new ProxyOptions
+        {
+            AutoRouting = new AutoRoutingOptions
+            {
+                Enabled = true,
+                Targets = new AutoRoutingTargetOptions
+                {
+                    Low = new AutoRoutingTarget { Provider = "custom", Model = "small", ContextWindowTokens = 256_000 },
+                    High = new AutoRoutingTarget { Provider = "custom", Model = "large", ContextWindowTokens = 1_000_000 }
+                },
+                Providers = new AutoRoutingProviderOptions
+                {
+                    Custom = new AutoRoutingCustomProviderOptions { BaseUrl = "http://127.0.0.1:8080/v1" }
+                }
+            }
+        };
+        var resolver = new AutoModelResolver(
+            resolverOptions,
+            new FakeDifficultyRouter(0.1),
+            NullLogger<AutoModelResolver>.Instance);
+
+        var exception = await Assert.ThrowsAsync<ApiException>(() => resolver.ResolveAsync(
+            new AutoRoutingResolutionRequest(
+                [new AutoRoutingHistoryMessage("user", "too large")],
+                null,
+                false,
+                EstimatedPromptTokens: 1_100_000),
+            CancellationToken.None));
+
+        Assert.Equal(400, exception.StatusCode);
+        Assert.Equal("context_length_exceeded", exception.Code);
+    }
+
+    [Fact]
+    public async Task AutoModelResolver_FallsBackToMiddleWhenScoringFails()
+    {
+        var router = new FakeDifficultyRouter(exception: new InvalidOperationException("model unavailable"));
+        var resolver = CreateAutoResolver(router);
+
+        var decision = await resolver.ResolveAsync(
+            new AutoRoutingResolutionRequest(
+                [new AutoRoutingHistoryMessage("user", "route this")],
+                "conversation-fallback",
+                false),
+            CancellationToken.None);
+
+        Assert.Equal(AutoRoutingTier.Middle, decision.Tier);
+        Assert.Equal("fallback", decision.Reason);
+    }
+
+    [Fact]
+    public void RouterModelBundleService_RejectsLfsPointersAndChecksumDamage()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"copilot-proxy-bundle-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            WriteTestRouterBundle(directory);
+            Assert.True(RouterModelBundleService.IsCompleteBundle(directory));
+
+            File.WriteAllText(Path.Combine(directory, "model_quantized.onnx"),
+                "version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 1\n");
+            Assert.False(RouterModelBundleService.IsCompleteBundle(directory));
+
+            WriteTestRouterBundle(directory);
+            File.AppendAllText(Path.Combine(directory, "tokenizer.json"), "changed");
+            Assert.False(RouterModelBundleService.IsCompleteBundle(directory));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void RouterModelBundleService_ResolvesUserCacheWhenExecutableBundleIsMissing()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"copilot-proxy-cache-{Guid.NewGuid():N}");
+        var cache = Path.Combine(root, "router");
+        Directory.CreateDirectory(cache);
+        try
+        {
+            WriteTestRouterBundle(cache);
+            var options = new ProxyOptions
+            {
+                AutoRouting = new AutoRoutingOptions
+                {
+                    Download = new AutoRoutingDownloadOptions { CacheDirectory = cache }
+                }
+            };
+            var service = new RouterModelBundleService(
+                new HttpClient(new StubHttpMessageHandler(_ => throw new InvalidOperationException("Download should not be called."))),
+                options,
+                NullLogger<RouterModelBundleService>.Instance);
+
+            var resolved = service.ResolveExistingBundle(Path.Combine(root, "read-only-executable"));
+
+            Assert.Equal(cache, resolved);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RouterModelBundleService_DownloadsVerifiesAndPromotesReleaseAsset()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"copilot-proxy-download-{Guid.NewGuid():N}");
+        var source = Path.Combine(root, "source");
+        var cache = Path.Combine(root, "cache");
+        Directory.CreateDirectory(source);
+        try
+        {
+            WriteTestRouterBundle(source);
+            var archivePath = Path.Combine(root, "bundle.zip");
+            using (var archive = ZipFile.Open(archivePath, ZipArchiveMode.Create))
+            {
+                foreach (var file in Directory.EnumerateFiles(source))
+                {
+                    archive.CreateEntryFromFile(file, Path.GetFileName(file));
+                }
+            }
+            var archiveBytes = await File.ReadAllBytesAsync(archivePath);
+            var handler = new StubHttpMessageHandler(request =>
+                request.RequestUri!.Host == "api.github.com"
+                    ? new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("""
+                        {"tag_name":"v-test","assets":[{"id":42,"name":"CopilotProxy-Router-Model.zip","browser_download_url":"https://github.com/example/router.zip"}]}
+                        """, Encoding.UTF8, "application/json")
+                    }
+                    : new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new ByteArrayContent(archiveBytes)
+                    });
+            var options = new ProxyOptions
+            {
+                AutoRouting = new AutoRoutingOptions
+                {
+                    Enabled = true,
+                    UpdateModel = true,
+                    Download = new AutoRoutingDownloadOptions
+                    {
+                        CacheDirectory = cache,
+                        Timeout = TimeSpan.FromSeconds(30)
+                    }
+                }
+            };
+            var service = new RouterModelBundleService(
+                new HttpClient(handler),
+                options,
+                NullLogger<RouterModelBundleService>.Instance);
+
+            await service.PrepareAsync(CancellationToken.None);
+
+            Assert.True(RouterModelBundleService.IsCompleteBundle(cache));
+            Assert.Equal(Path.Combine(cache, "model_quantized.onnx"), options.AutoRouting.RouterModel.ModelPath);
+            Assert.True(File.Exists(Path.Combine(cache, "release-state.json")));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task OpenAiCompatibleChatBackend_ForwardsNormalizedChatRequest()
+    {
+        var handler = new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""
+            {
+              "model":"local-large",
+              "choices":[{"message":{"role":"assistant","content":"done","tool_calls":[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{\"id\":1}"}}]},"finish_reason":"tool_calls"}],
+              "usage":{"prompt_tokens":12,"completion_tokens":7,"completion_tokens_details":{"reasoning_tokens":2}}
+            }
+            """, Encoding.UTF8, "application/json")
+        });
+        var backend = new OpenAiCompatibleChatBackend(
+            new HttpClient(handler),
+            new ProxyOptions
+            {
+                AutoRouting = new AutoRoutingOptions
+                {
+                    Providers = new AutoRoutingProviderOptions
+                    {
+                        Custom = new AutoRoutingCustomProviderOptions
+                        {
+                            BaseUrl = "http://127.0.0.1:8080/v1",
+                            ApiKey = "secret"
+                        }
+                    }
+                }
+            },
+            NullLogger<OpenAiCompatibleChatBackend>.Instance);
+
+        var result = await backend.ChatAsync(new CopilotChatRequest
+        {
+            Model = "local-model",
+            Messages = [new ChatMessage { Role = "user", Content = "hello" }],
+            Tools = [new ToolDefinition { Name = "lookup" }],
+            SamplingHints = new SamplingHints { Temperature = 0.2, MaxTokens = 50 }
+        }, null, null, null, CancellationToken.None);
+
+        Assert.Equal("local-large", result.Model);
+        Assert.Equal("done", result.Content);
+        Assert.Equal("tool_calls", result.StopReason);
+        Assert.Equal("lookup", Assert.Single(result.ToolCalls).Name);
+        Assert.Equal(12, result.Usage?.InputTokens);
+        Assert.Equal("secret", handler.Request.Headers.GetValues("api-key").Single());
+        using var body = JsonDocument.Parse(handler.RequestBody!);
+        Assert.Equal("local-model", body.RootElement.GetProperty("model").GetString());
+        Assert.True(body.RootElement.GetProperty("stream").GetBoolean() is false);
+        Assert.Equal("lookup", body.RootElement.GetProperty("tools")[0].GetProperty("function").GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public async Task OpenAiCompatibleChatBackend_ParsesSseToolAndReasoningDeltas()
+    {
+        var handler = new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""
+            data: {"model":"local-model","choices":[{"delta":{"role":"assistant","reasoning_content":"think "},"finish_reason":null}]}
+
+            data: {"choices":[{"delta":{"content":"done","tool_calls":[{"index":0,"id":"call_1","function":{"name":"lookup","arguments":"{\"id\":1}"}}]},"finish_reason":null}]}
+
+            data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":5,"completion_tokens":3}}
+
+            data: [DONE]
+
+            """, Encoding.UTF8, "text/event-stream")
+        });
+        var backend = new OpenAiCompatibleChatBackend(
+            new HttpClient(handler),
+            new ProxyOptions
+            {
+                AutoRouting = new AutoRoutingOptions
+                {
+                    Providers = new AutoRoutingProviderOptions
+                    {
+                        Custom = new AutoRoutingCustomProviderOptions { BaseUrl = "http://127.0.0.1:8080/v1" }
+                    }
+                }
+            },
+            NullLogger<OpenAiCompatibleChatBackend>.Instance);
+        var text = new StringBuilder();
+        var reasoning = new StringBuilder();
+        var tools = new List<CopilotToolCallDelta>();
+
+        var result = await backend.ChatAsync(
+            new CopilotChatRequest { Model = "local-model", Messages = [new ChatMessage { Role = "user", Content = "hello" }] },
+            new SyncProgress<string>(value => text.Append(value)),
+            new SyncProgress<CopilotToolCallDelta>(tools.Add),
+            new SyncProgress<string>(value => reasoning.Append(value)),
+            CancellationToken.None);
+
+        Assert.Equal("done", text.ToString());
+        Assert.Equal("think ", reasoning.ToString());
+        Assert.Equal("lookup", Assert.Single(result.ToolCalls).Name);
+        Assert.Equal("{\"id\":1}", Assert.Single(tools).ArgumentsDelta);
+        Assert.Equal("tool_calls", result.StopReason);
+        Assert.Equal(5, result.Usage?.InputTokens);
+    }
+
+    [Fact]
+    public void BertDifficultyRouter_StableSoftmax_SelectsConfiguredClass()
+    {
+        var score = BertDifficultyRouter.StableSoftmax([1000f, 1001f, 999f], 0);
+
+        Assert.InRange(score, 0.0, 1.0);
+        Assert.True(double.IsFinite(score));
+        Assert.InRange(score, 0.2, 0.3);
+    }
+
+    [Fact]
+    public async Task BertDifficultyRouter_RealModel_RanksComplexPromptHigher()
+    {
+        using var router = new BertDifficultyRouter(
+            new AutoRoutingRouterModelOptions { MaxSequenceLength = 512, IntraOpThreads = 1 },
+            NullLogger<BertDifficultyRouter>.Instance);
+
+        var simple = await router.PredictStrongWinRateAsync(
+            "Write a C# regex to validate an email address.",
+            CancellationToken.None);
+        var complex = await router.PredictStrongWinRateAsync(
+            "Design a lock-free multi-producer ring buffer in C# and analyze memory barrier edge cases.",
+            CancellationToken.None);
+
+        Assert.True(router.IsAvailable);
+        Assert.InRange(simple.StrongWinRate, 0.0, 1.0);
+        Assert.InRange(complex.StrongWinRate, 0.0, 1.0);
+        Assert.True(simple.StrongWinRate < new AutoRoutingThresholdOptions().LowToMiddle);
+        Assert.True(complex.StrongWinRate >= new AutoRoutingThresholdOptions().MiddleToHigh);
+        Assert.True(complex.StrongWinRate > simple.StrongWinRate + 0.05);
+        Assert.True(simple.Latency > TimeSpan.Zero);
+        Assert.True(complex.Latency > TimeSpan.Zero);
+
+        var resolver = new AutoModelResolver(new ProxyOptions
+        {
+            AutoRouting = new AutoRoutingOptions
+            {
+                Enabled = true,
+                Targets = new AutoRoutingTargetOptions
+                {
+                    Low = new AutoRoutingTarget { Provider = "custom", Model = "small" },
+                    Middle = new AutoRoutingTarget { Provider = "copilot", Model = "middle" },
+                    High = new AutoRoutingTarget { Provider = "copilot", Model = "large" }
+                },
+                Providers = new AutoRoutingProviderOptions
+                {
+                    Custom = new AutoRoutingCustomProviderOptions { BaseUrl = "http://127.0.0.1:8080/v1" }
+                }
+            }
+        }, router, NullLogger<AutoModelResolver>.Instance);
+        var simpleDecision = await resolver.ResolveAsync(new AutoRoutingResolutionRequest(
+            [new AutoRoutingHistoryMessage("user", "Write a C# regex to validate an email address.")],
+            null,
+            false), CancellationToken.None);
+        var complexDecision = await resolver.ResolveAsync(new AutoRoutingResolutionRequest(
+            [new AutoRoutingHistoryMessage("user", "Design a lock-free multi-producer ring buffer in C# and analyze memory barrier edge cases.")],
+            null,
+            false), CancellationToken.None);
+        Assert.Equal(AutoRoutingTier.Low, simpleDecision.Tier);
+        Assert.Equal(AutoRoutingTier.High, complexDecision.Tier);
+    }
+
+    [Fact]
+    public async Task AutoRoutingConfiguration_ResolvesPathsRelativeToConfigFile()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"copilot-proxy-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var configPath = Path.Combine(directory, "auto-routing.json");
+            await File.WriteAllTextAsync(configPath, """
+            {
+              "enabled": true,
+              "routerModel": {
+                "modelPath": "Models/router.onnx",
+                "vocabPath": "Models/vocab.txt",
+                "metadataPath": "Models/router-metadata.json"
+              },
+              "targets": {
+                "low": { "provider": "custom", "model": "small" },
+                "high": { "provider": "copilot", "model": "large" }
+              },
+              "providers": {
+                "custom": { "baseUrl": "http://127.0.0.1:8080/v1" }
+              }
+            }
+            """);
+
+            var options = AutoRoutingConfiguration.Load(configPath);
+
+            Assert.Equal(Path.Combine(directory, "Models", "router.onnx"), options.RouterModel.ModelPath);
+            Assert.True(AutoRoutingConfiguration.BuildPolicy(options).IsEnabled);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void CustomProviderOptions_IsConfigured_RequiresType()
+    {
+        var empty = new CustomProviderOptions();
         Assert.False(empty.IsConfigured);
 
-        var configured = new ByokProviderOptions
+        var configured = new CustomProviderOptions
         {
             Type = "openai",
             BaseUrl = "https://api.example.com/v1",
@@ -759,10 +1393,10 @@ public class CompatibilityTests
         Assert.False(ProxyHost.ShouldKeepManagedServiceAlive(options));
 
         options.Service.Managed = true;
-        options.Byok.Type = "openai";
+        options.Custom.Type = "openai";
         Assert.False(ProxyHost.ShouldKeepManagedServiceAlive(options));
 
-        options.Byok.Type = null;
+        options.Custom.Type = null;
         options.GitHubEnterpriseServer.Host = "tenant.ghe.com";
         options.GitHubEnterpriseServer.Token = "token";
         Assert.False(ProxyHost.ShouldKeepManagedServiceAlive(options));
@@ -832,6 +1466,11 @@ public class CompatibilityTests
                 Port = 31415,
                 AccessKey = "test-access-key",
                 Service = new ProxyServiceOptions { Managed = true },
+                Custom = new CustomProviderOptions
+                {
+                    Type = "openai",
+                    BaseUrl = "http://127.0.0.1:8080/v1"
+                },
                 Copilot = new CopilotOptions { GithubHost = "tenant.ghe.com" },
                 GitHubEnterpriseServer = new GitHubEnterpriseServerOptions
                 {
@@ -850,6 +1489,10 @@ public class CompatibilityTests
             Assert.Equal("tenant.ghe.com", actual.Copilot.GithubHost);
             Assert.Equal("ghes.example.test", actual.GitHubEnterpriseServer.Host);
             Assert.Equal("ghes-token", actual.GitHubEnterpriseServer.Token);
+            Assert.Equal("http://127.0.0.1:8080/v1", actual.Custom.BaseUrl);
+            var savedJson = await File.ReadAllTextAsync(path);
+            Assert.Contains("\"custom\"", savedJson, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"byok\"", savedJson, StringComparison.Ordinal);
             if (!OperatingSystem.IsWindows())
             {
                 var mode = File.GetUnixFileMode(path);
@@ -1737,6 +2380,114 @@ public class CompatibilityTests
         Assert.Equal("high", request.ReasoningEffort);
         Assert.Equal(8192, request.SamplingHints.MaxTokens);
         Assert.Null(ModelRequestNormalizer.NormalizeReasoningEffort("high", new Model { Id = "plain" }));
+    }
+
+    private static void WriteTestRouterBundle(string directory)
+    {
+        var files = new Dictionary<string, string>
+        {
+            ["model_quantized.onnx"] = "onnx-test-data",
+            ["tokenizer.json"] = "tokenizer-test-data",
+            ["router-metadata.json"] = """
+            {"sourceModel":"routellm/bert_gpt4_augmented","sourceRevision":"test","strongLabelIndex":0,"logitCount":3}
+            """,
+            ["config.json"] = "{}"
+        };
+        foreach (var (name, content) in files)
+        {
+            File.WriteAllText(Path.Combine(directory, name), content);
+        }
+        File.WriteAllText(
+            Path.Combine(directory, "SHA256SUMS"),
+            string.Join(Environment.NewLine, files.Select(pair =>
+                $"{Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Path.Combine(directory, pair.Key)))).ToLowerInvariant()}  {pair.Key}")) +
+            Environment.NewLine);
+    }
+
+    private sealed class StubHttpMessageHandler : HttpMessageHandler
+    {
+        private readonly Func<HttpRequestMessage, HttpResponseMessage> _response;
+
+        public StubHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> response)
+        {
+            _response = response;
+        }
+
+        public HttpRequestMessage Request { get; private set; } = null!;
+        public string? RequestBody { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            Request = request;
+            RequestBody = request.Content == null
+                ? null
+                : await request.Content.ReadAsStringAsync(cancellationToken);
+            return _response(request);
+        }
+    }
+
+    private static AutoModelResolver CreateAutoResolver(FakeDifficultyRouter router)
+    {
+        var options = new ProxyOptions
+        {
+            AutoRouting = new AutoRoutingOptions
+            {
+                Enabled = true,
+                Targets = new AutoRoutingTargetOptions
+                {
+                    Low = new AutoRoutingTarget { Provider = "custom", Model = "small" },
+                    Middle = new AutoRoutingTarget { Provider = "copilot", Model = "middle" },
+                    High = new AutoRoutingTarget { Provider = "copilot", Model = "large" }
+                },
+                Providers = new AutoRoutingProviderOptions
+                {
+                    Custom = new AutoRoutingCustomProviderOptions { BaseUrl = "http://127.0.0.1:8080/v1" }
+                },
+                Thresholds = new AutoRoutingThresholdOptions
+                {
+                    LowToMiddle = 0.4,
+                    MiddleToHigh = 0.65
+                },
+                Escalation = new AutoRoutingEscalationOptions
+                {
+                    MaxLowTurns = 3,
+                    MaxMiddleTurns = 10,
+                    Sticky = true
+                }
+            }
+        };
+        return new AutoModelResolver(options, router, NullLogger<AutoModelResolver>.Instance);
+    }
+
+    private sealed class FakeDifficultyRouter : IBertDifficultyRouter
+    {
+        private readonly double _score;
+        private readonly Exception? _exception;
+
+        public FakeDifficultyRouter(double score = 0, Exception? exception = null)
+        {
+            _score = score;
+            _exception = exception;
+        }
+
+        public bool IsAvailable => _exception == null;
+        public int PredictionCount { get; private set; }
+
+        public Task<DifficultyPrediction> PredictStrongWinRateAsync(string prompt, CancellationToken cancellationToken)
+        {
+            PredictionCount++;
+            if (_exception != null)
+            {
+                throw _exception;
+            }
+            return Task.FromResult(new DifficultyPrediction(_score, TimeSpan.FromMilliseconds(1)));
+        }
+
+        public void Dispose()
+        {
+        }
     }
 
     private sealed class FakeBackend : ICopilotBackend

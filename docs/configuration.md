@@ -276,7 +276,7 @@ Both values are required. Copilot Proxy normalizes the host, sets
 `COPILOT_OFFLINE=true`, and sets the native Copilot CLI variables
 `COPILOT_PROVIDER_GHES_HOST` and `COPILOT_PROVIDER_GHES_TOKEN` on the managed
 runtime. It rejects combinations with `--copilot-github-host`,
-`--copilot-github-token`, or proxy-level BYOK settings because those select a
+`--copilot-github-token`, or proxy-level Custom Provider settings because those select a
 different authentication/provider mode.
 
 GHES uses a static PAT and has no Copilot OAuth login flow. Consequently,
@@ -295,25 +295,29 @@ not yet been live-tested against a GHES appliance. See GitHub's
 [Set up GitHub Copilot CLI for GitHub Enterprise Server](https://docs.github.com/en/enterprise-server@3.22/copilot/copilot-on-ghes/set-up-copilot-cli) 
 for appliance-side prerequisites and provider setup.
 
-## BYOK provider
+## Custom Provider
 
 ```text
-dotnet run --project CopilotProxy -- --byok-provider-type openai --byok-provider-wire-api chat-completions --byok-provider-base-url http://127.0.0.1:8000/v1 --byok-provider-api-key local
+dotnet run --project CopilotProxy -- --custom-provider-type openai --custom-provider-wire-api chat-completions --custom-provider-base-url http://127.0.0.1:8000/v1 --custom-provider-api-key local
 ```
 
 Supported options:
 
 ```text
---byok-provider-type <openai|azure|anthropic>
---byok-provider-wire-api <chat-completions|responses>
---byok-provider-base-url <url>
---byok-provider-api-key <secret>
---byok-provider-bearer-token <secret>
---byok-provider-azure-api-version <version>
---byok-provider-header KEY=VALUE
+--custom-provider-type <openai|azure|anthropic>
+--custom-provider-wire-api <chat-completions|responses>
+--custom-provider-base-url <url>
+--custom-provider-api-key <secret>
+--custom-provider-bearer-token <secret>
+--custom-provider-azure-api-version <version>
+--custom-provider-header KEY=VALUE
 ```
 
-BYOK configures every Copilot SDK session through `SessionConfig.Provider`.
+Outside auto-routing, the Custom Provider configuration is applied to every Copilot SDK session through the runtime's named provider API.
+
+When `--auto-routing` contains one or more `custom:<model>` targets, the same base URL, credential, and header options configure the direct OpenAI-compatible connection for those targets. They are not installed as a process-wide provider configuration on Copilot sessions. The model target prefix is `custom:`, not `openai:`, to distinguish a custom endpoint from the OpenAI wire protocol it uses.
+
+The connection values can come from `COPILOT_PROXY_CUSTOM_BASE_URL`, `COPILOT_PROXY_CUSTOM_API_KEY`, or `COPILOT_PROXY_CUSTOM_BEARER_TOKEN`; explicit CLI options take precedence. See [Local Complexity-Based Auto-Routing](auto-routing.md) for complete examples and context-window behavior.
 
 ## Azure AI Foundry passthrough
 

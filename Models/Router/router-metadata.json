@@ -1,0 +1,51 @@
+{
+  "sourceModel": "routellm/bert_gpt4_augmented",
+  "sourceRevision": "86237e3df400762178ea98379477b8296e66d5e4",
+  "sourceArchitecture": "XLMRobertaForSequenceClassification",
+  "quantization": "dynamic-int8",
+  "strongScoreDefinition": "softmax(logits)[0]; RouteLLM combines classes 1 and 2 as tie/strong-win in its BERT router",
+  "strongLabel": "LABEL_0",
+  "strongLabelIndex": 0,
+  "logitCount": 3,
+  "beginningOfSentenceTokenId": 0,
+  "endOfSentenceTokenId": 2,
+  "padTokenId": 1,
+  "tokenizerModel": "tokenizer.json",
+  "tokenizerClass": "XLMRobertaTokenizer",
+  "inputs": {
+    "inputIds": "input_ids",
+    "attentionMask": "attention_mask",
+    "tokenTypeIds": null
+  },
+  "outputName": "logits",
+  "files": {
+    "LICENSE": {
+      "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1",
+      "bytes": 11356
+    },
+    "config.json": {
+      "sha256": "937704625fe4fb59b9c08ec80292dfd759d5efc75788b45e35ea6e54a3181f91",
+      "bytes": 924
+    },
+    "model_quantized.onnx": {
+      "sha256": "b8ab5e90d59af2693712adbc9f5fd59bc8fd49fe8f4fdd4ef3a19428f187768a",
+      "bytes": 279283608
+    },
+    "sentencepiece.bpe.model": {
+      "sha256": "cfc8146abe2a0488e9e2a0c56de7952f7c11ab059eca145a0a727afce0db2865",
+      "bytes": 5069051
+    },
+    "special_tokens_map.json": {
+      "sha256": "06e405a36dfe4b9604f484f6a1e619af1a7f7d09e34a8555eb0b77b66318067f",
+      "bytes": 280
+    },
+    "tokenizer.json": {
+      "sha256": "8373f9cd3d27591e1924426bcc1c8799bc5a9affc4fc857982c5d66668dd1f41",
+      "bytes": 17082832
+    },
+    "tokenizer_config.json": {
+      "sha256": "f90024142df07163e5e6c5b9a6ad7c8c68b22a9112af11e3db4559a9ff90f737",
+      "bytes": 1147
+    }
+  }
+}

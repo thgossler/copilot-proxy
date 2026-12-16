@@ -68,6 +68,17 @@ internal static class CopilotRuntimeConfiguration
                 nameof(options));
         }
 
+        if (options.AutoRouting.Enabled && options.Custom.IsConfigured)
+        {
+            var routingPolicy = AutoRoutingConfiguration.BuildPolicy(options.AutoRouting);
+            if (routingPolicy.IsEnabled && routingPolicy.UsesCopilot)
+            {
+                throw new ArgumentException(
+                    "Proxy auto-routing that contains Copilot targets cannot be combined with process-wide custom provider configuration.",
+                    nameof(options));
+            }
+        }
+
         var ghes = options.GitHubEnterpriseServer;
         if (ghes.IsPartiallyConfigured)
         {
@@ -83,10 +94,10 @@ internal static class CopilotRuntimeConfiguration
 
         if (!string.IsNullOrWhiteSpace(options.Copilot.GithubHost) ||
             !string.IsNullOrWhiteSpace(options.Copilot.GithubToken) ||
-            options.Byok.IsConfigured)
+            options.Custom.IsConfigured)
         {
             throw new ArgumentException(
-                "GitHub Enterprise Server mode cannot be combined with GitHub Enterprise Cloud authentication or proxy-level BYOK provider configuration.",
+                "GitHub Enterprise Server mode cannot be combined with GitHub Enterprise Cloud authentication or proxy-level custom provider configuration.",
                 nameof(options));
         }
     }
@@ -291,26 +302,26 @@ internal static class CopilotRuntimeConfiguration
         return declarations;
     }
 
-#pragma warning disable MCPSDK001 // Named providers are the v2 BYOK routing API.
-    public static NamedProviderConfig? BuildProviderConfig(ByokProviderOptions byok)
+#pragma warning disable MCPSDK001 // Named provider routing API.
+    public static NamedProviderConfig? BuildProviderConfig(CustomProviderOptions custom)
     {
-        if (!byok.IsConfigured) return null;
+        if (!custom.IsConfigured) return null;
         var provider = new NamedProviderConfig
         {
-            Name = "copilot-proxy-byok",
-            Type = byok.Type
+            Name = "copilot-proxy-custom",
+            Type = custom.Type
         };
-        if (!string.IsNullOrWhiteSpace(byok.WireApi)) provider.WireApi = byok.WireApi;
-        if (!string.IsNullOrWhiteSpace(byok.BaseUrl)) provider.BaseUrl = byok.BaseUrl;
-        if (!string.IsNullOrWhiteSpace(byok.ApiKey)) provider.ApiKey = byok.ApiKey;
-        if (!string.IsNullOrWhiteSpace(byok.BearerToken)) provider.BearerToken = byok.BearerToken;
-        if (!string.IsNullOrWhiteSpace(byok.AzureApiVersion))
+        if (!string.IsNullOrWhiteSpace(custom.WireApi)) provider.WireApi = custom.WireApi;
+        if (!string.IsNullOrWhiteSpace(custom.BaseUrl)) provider.BaseUrl = custom.BaseUrl;
+        if (!string.IsNullOrWhiteSpace(custom.ApiKey)) provider.ApiKey = custom.ApiKey;
+        if (!string.IsNullOrWhiteSpace(custom.BearerToken)) provider.BearerToken = custom.BearerToken;
+        if (!string.IsNullOrWhiteSpace(custom.AzureApiVersion))
         {
-            provider.Azure = new AzureOptions { ApiVersion = byok.AzureApiVersion };
+            provider.Azure = new AzureOptions { ApiVersion = custom.AzureApiVersion };
         }
-        if (byok.Headers.Count > 0)
+        if (custom.Headers.Count > 0)
         {
-            provider.Headers = new Dictionary<string, string>(byok.Headers, StringComparer.OrdinalIgnoreCase);
+            provider.Headers = new Dictionary<string, string>(custom.Headers, StringComparer.OrdinalIgnoreCase);
         }
         return provider;
     }

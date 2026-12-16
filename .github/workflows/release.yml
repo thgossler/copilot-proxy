@@ -26,6 +26,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          lfs: true
 
       - name: Validate tag version
         id: version
@@ -51,6 +53,32 @@ jobs:
 
       - name: Test
         run: dotnet test copilot-proxy.sln --no-build --no-restore --configuration Release
+
+  router-model:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          lfs: true
+
+      - name: Verify and archive router model
+        shell: bash
+        run: |
+          (cd Models/Router && sha256sum --check SHA256SUMS)
+          (cd Models/Router && zip -q "$GITHUB_WORKSPACE/CopilotProxy-Router-Model.zip" \
+            config.json LICENSE model_quantized.onnx sentencepiece.bpe.model \
+            special_tokens_map.json tokenizer.json tokenizer_config.json \
+            router-metadata.json SHA256SUMS)
+
+      - name: Upload router model artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: router-model
+          path: CopilotProxy-Router-Model.zip
+          if-no-files-found: error
 
   publish:
     needs: validate
@@ -266,12 +294,18 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [validate, publish, sign-windows]
+    needs: [validate, router-model, publish, sign-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
+      - name: Download router model artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: router-model
+          path: release
+
       - name: Download final Windows artifacts
         uses: actions/download-artifact@v8
         with:

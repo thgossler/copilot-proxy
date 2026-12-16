@@ -19,7 +19,9 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
     private readonly ProxyOptions _options;
     private readonly ILogger<CopilotSdkBackend> _logger;
     private readonly OwnedCopilotRuntimeProcesses _ownedRuntimeProcesses = new();
+    private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
     private WindowsServiceProcessJob? _processJob;
+    private bool _started;
     // Some models enforce a minimum output limit and reject lower overrides; those fall back to prompt guidance.
     private readonly ConcurrentDictionary<string, bool> _outputLimitRejectedModels = new(StringComparer.OrdinalIgnoreCase);
 
@@ -39,37 +41,66 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
-        _logger.LogInformation("Starting Copilot SDK client");
-        _ownedRuntimeProcesses.CaptureBaseline();
+        await _lifecycleGate.WaitAsync(cancellationToken);
         try
         {
-            await _client.StartAsync(cancellationToken);
+            if (_started)
+            {
+                return;
+            }
+
+            _logger.LogInformation("Starting Copilot SDK client");
+            _ownedRuntimeProcesses.CaptureBaseline();
+            try
+            {
+                await _client.StartAsync(cancellationToken);
+                _started = true;
+            }
+            finally
+            {
+                _ownedRuntimeProcesses.CaptureStartedProcesses();
+            }
         }
         finally
         {
-            _ownedRuntimeProcesses.CaptureStartedProcesses();
+            _lifecycleGate.Release();
         }
     }
 
     public async Task StopAsync()
     {
-        _logger.LogInformation("Stopping Copilot SDK client");
+        await _lifecycleGate.WaitAsync();
         try
         {
-            await _client.StopAsync();
+            if (!_started)
+            {
+                return;
+            }
+
+            _logger.LogInformation("Stopping Copilot SDK client");
+            try
+            {
+                await _client.StopAsync();
+            }
+            finally
+            {
+                _started = false;
+                _ownedRuntimeProcesses.StopOwnedProcesses();
+            }
         }
         finally
         {
-            _ownedRuntimeProcesses.StopOwnedProcesses();
+            _lifecycleGate.Release();
         }
     }
 
     public async Task<CopilotAuthenticationStatus> GetAuthenticationStatusAsync(
         CancellationToken cancellationToken)
     {
-        if (_options.Byok.IsConfigured)
+        await StartAsync(cancellationToken);
+        if (_options.Custom.IsConfigured)
         {
-            return new CopilotAuthenticationStatus(true, null, null, "BYOK mode does not require Copilot authentication.");
+            return new CopilotAuthenticationStatus(true, null, null, "Custom provider mode does not require Copilot authentication.");
         }
 
         if (_options.GitHubEnterpriseServer.IsConfigured)
@@ -114,6 +145,7 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
 
     public async Task<IReadOnlyList<Model>> ListModelsAsync(CancellationToken cancellationToken)
     {
+        await StartAsync(cancellationToken);
         CopilotRuntimeConfiguration.EnforceAutoStartPolicy(_client, _options.Copilot.AutoStart);
         var models = await _client.ListModelsAsync(cancellationToken);
         return models is IReadOnlyList<Model> ro ? ro : models.ToList();
@@ -144,6 +176,7 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
         bool applyOutputLimit,
         CancellationToken cancellationToken)
     {
+        await StartAsync(cancellationToken);
         CopilotRuntimeConfiguration.EnforceAutoStartPolicy(_client, _options.Copilot.AutoStart);
         var model = request.Model ?? DefaultModel;
         if (string.IsNullOrWhiteSpace(model))
@@ -178,8 +211,8 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
             promptSampling);
 
         var clientTools = CopilotRuntimeConfiguration.BuildClientToolDeclarations(request.Tools);
-        var providerConfig = CopilotRuntimeConfiguration.BuildProviderConfig(_options.Byok);
-#pragma warning disable MCPSDK001 // Named providers are the v2 BYOK routing API.
+        var providerConfig = CopilotRuntimeConfiguration.BuildProviderConfig(_options.Custom);
+#pragma warning disable MCPSDK001 // Named provider routing API.
         var sessionConfig = new CreateSessionOptions
         {
             Model = model,

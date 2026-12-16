@@ -5,7 +5,7 @@ namespace CopilotProxy.Services;
 
 /// <summary>
 /// Extracts request headers that should be forwarded to the Copilot SDK as
-/// MessageOptions.RequestHeaders (used for BYOK passthrough). Any incoming
+/// MessageOptions.RequestHeaders (used for Custom Provider passthrough). Any incoming
 /// header with the prefix <c>x-copilot-forward-</c> is forwarded with the
 /// prefix stripped, so a client header <c>x-copilot-forward-x-custom: foo</c>
 /// becomes <c>x-custom: foo</c> on the outbound request.
