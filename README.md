@@ -44,8 +44,9 @@ complexity-based selection across cloud and local models without moving routing
 prompts or conversation history to another service.
 
 Its differentiator is the combination of the official SDK runtime, isolated
-per-request sessions, GitHub Enterprise Cloud data-residency routing, direct TLS,
-optional client authentication, and per-user OS background-service operation.
+per-request sessions, optional in-process complexity routing across Copilot and
+Custom Provider models, GitHub Enterprise Cloud data-residency routing, direct
+TLS, optional client authentication, and per-user OS background-service operation.
 
 Example uses include local tools that don't support access key or provider
 subscriptions, agents in containers that don't have Internet but only local
@@ -65,11 +66,15 @@ model call, and then deletes the session. This has several advantages:
 - **The client owns the conversation.** Context compaction, edited or retried
   history, branching, and switching models or tools between requests just work,
   because nothing on the server can drift out of sync.
-- **Nothing is retained.** Conversation content does not outlive the request,
-  which keeps the privacy and cleanup guarantees simple and verifiable.
+- **No conversation content is retained.** Conversation content does not outlive
+  the request, which keeps the privacy and cleanup guarantees simple and
+  verifiable. The optional `router` may keep a bounded, expiring in-memory cache
+  of tier choices keyed by an explicit conversation ID or history fingerprint;
+  this cache contains routing metadata, not conversation history.
 - **Requests are isolated.** Concurrent requests, parallel agents, and
-  sub-agents cannot interfere with each other, and there is no session affinity
-  to manage.
+  sub-agents cannot interfere with each other. There is no inference-session
+  affinity; when enabled, router sticky mode may intentionally preserve only the
+  selected model tier for a conversation.
 - **Restarts are safe.** After a proxy or runtime restart, an expired login, or
   a disconnected client, there is no long-lived session state to recover or
   reconcile; the next request simply starts fresh.
@@ -145,7 +150,55 @@ all three. For environment variables, use the platform-specific examples below.
 The `copilot` executable must be on `PATH`, or pass `--copilot-cli-path <path>`
 to point to it. Windows `.exe`, `.cmd`, and `.bat` command shims are supported.
 
-## Quick Start
+## Quick Start From a Downloaded Release
+
+Download the archive for your operating system and architecture from the
+[GitHub Releases](https://github.com/thgossler/copilot-proxy/releases) page.
+Windows releases use ZIP archives; macOS and Linux releases use `.tar.gz` archives.
+The commands below use a ZIP example and also show the Unix archive alternative.
+
+```bash
+# Extract the downloaded Windows ZIP into a dedicated directory.
+mkdir CopilotProxy-release
+unzip copilot-proxy-VERSION-RID.zip -d CopilotProxy-release
+
+# For macOS/Linux, use the matching command instead of unzip:
+# tar -xzf copilot-proxy-VERSION-RID.tar.gz -C CopilotProxy-release
+
+cd CopilotProxy-release
+
+# Select the extracted executable for your platform.
+PROXY=./CopilotProxy
+# Windows with Git Bash: PROXY=./CopilotProxy.exe
+chmod +x "$PROXY"
+
+# Authenticate GitHub.com in the proxy's isolated Copilot home.
+"$PROXY" login
+
+# For a GitHub Enterprise Cloud data-residency host, use this instead of login above:
+# "$PROXY" --copilot-github-host https://example.ghe.com login
+
+# GitHub Enterprise Server uses its configured offline provider instead of copilot login.
+# When using GHES, skip the login commands above and set these before continuing:
+# export COPILOT_PROVIDER_GHES_HOST=https://ghes.example.com
+# export COPILOT_PROVIDER_GHES_TOKEN="$(gh auth token --hostname ghes.example.com)"
+
+# Confirm the models available to the authenticated/default provider.
+"$PROXY" list-models
+
+# Start the proxy manually, then stop it with Ctrl+C before installing the service.
+"$PROXY" --host 127.0.0.1 --port 31415
+
+# Install the same configuration as a per-user background service.
+"$PROXY" --host 127.0.0.1 --port 31415 service install
+```
+
+The release executable is self-contained and does not require the .NET SDK.
+Use `login --device-code` for headless authentication, and use `service status`,
+`service restart`, or `service uninstall` to manage an installed background
+service. Add `--https` to the manual or install command when TLS is required.
+
+## Quick Start From a Source Checkout
 
 Clone and build the project:
 
@@ -496,22 +549,58 @@ authentication, custom homes, and the `--copilot-cli-url` caveat.
 
 ## Comparison
 
-The following are the closest visible alternatives by feature overlap and
-adoption. Product and API claims are based on their public documentation, not
-an endorsement or live interoperability test.
+Use the following prompt with a web-enabled AI agent when you want a current
+comparison rather than a static table that can become stale:
 
-| Project | Backend approach | Notable strengths | Main tradeoff versus Copilot Proxy |
-| --- | --- | --- | --- |
-| [ericc-ch/copilot-api](https://github.com/ericc-ch/copilot-api) | Reverse-engineered Copilot API | About 4.2k stars; mature usage dashboard and Claude Code setup | Last code push is older; no documented custom GHE hostname or direct TLS |
-| [voidsteed/copilot-proxy-api](https://github.com/voidsteed/copilot-proxy-api) | Reverse-engineered Copilot API | Active fork; Responses, Anthropic, Gemini, API keys, macOS desktop gateway | No documented `*.ghe.com` host routing; desktop app is macOS-only |
-| [LiteLLM GitHub Copilot provider](https://docs.litellm.ai/docs/providers/github_copilot) | Gateway provider | Enterprise-oriented multi-user auth, virtual keys, GHE.com routing, GitHub App auth, budgets | Operationally heavier; requires running and administering LiteLLM plus its dependencies |
-| [whtsky/copilot2api](https://github.com/whtsky/copilot2api) | Reverse-engineered Copilot API | Current Go releases; OpenAI, Responses, Anthropic, Gemini, embeddings, and Docker | No downstream API-key validation; not an SDK-session isolation design |
-| [tonghaoch/copilot-proxy-go](https://github.com/tonghaoch/copilot-proxy-go) | Reverse-engineered Copilot API | Actively maintained Go proxy with Responses, Anthropic, dashboard, model routing, and API keys | Enterprise account type is supported, but custom `*.ghe.com` host routing is not documented |
+```text
+Compare Copilot Proxy with the most relevant similar tools available today.
 
-Also noteworthy: [skanga/AIProxy](https://github.com/skanga/AIProxy) has a broad
-production-oriented Java gateway and `*.ghe.com` support; [@onklave/copilot-api](https://www.npmjs.com/package/@onklave/copilot-api)
-is another direct GHE Cloud data-residency implementation. They are newer/lower-adoption
-than the five projects above.
+Start with the differentiators documented in this README: official Microsoft
+Copilot SDK integration; isolated short-lived sessions and private Copilot
+history; no retained conversation content; optional in-process ONNX complexity
+routing across Copilot and Custom Provider models; GitHub.com, custom GHE.com
+(data residency), and GHES support; OpenAI Chat Completions, legacy Completions,
+and Responses compatibility; Anthropic Messages compatibility; Custom Provider
+and Azure Foundry passthrough; streaming, tools, multimodal inputs, direct TLS,
+access-key protection, and per-user background-service installation.
+
+Discover the current competitive set yourself. Include direct Copilot proxies,
+OpenAI-compatible gateways, and relevant multi-provider gateways, but exclude
+tools that do not substantially overlap with Copilot Proxy's use case unless a
+brief note explains why they are still informative. Use a snapshot date and
+current primary sources such as official documentation, repositories, releases,
+and package metadata. Do not rely on stale star counts or old comparison tables.
+
+Compare at least these aspects, based on the former table's topics and the
+project's differentiators:
+- backend approach: official SDK, direct API, reverse-engineered API, or gateway
+- current project health and adoption, with dates and source links
+- notable strengths and distinctive workflows
+- OpenAI, Responses, Anthropic, tool-call, streaming, and multimodal compatibility
+- Copilot model access and authentication behavior
+- GitHub Enterprise Cloud data-residency hosts, business/enterprise accounts, and GHES
+- Custom Provider model support and automatic model routing
+- session isolation, conversation retention, prompt caching, and privacy properties
+- access-key, TLS, secrets, and upstream credential handling
+- packaging, dependencies, startup friction, and runtime footprint
+- Windows, macOS, Linux, x64, and ARM64 release availability
+- installation, service management, upgrade workflow, and operational complexity
+- primary tradeoffs versus Copilot Proxy, with evidence
+
+Give meaningful weight to a lightweight, easy-to-use, self-contained single
+executable with few external runtime dependencies. Treat that as a concrete
+operational advantage for local and single-user deployment, not merely as a
+marketing claim, while acknowledging where a heavier gateway is better for
+multi-user administration, centralized policy, quotas, billing, or high availability.
+
+Separate verified documentation from live-test findings, mark unsupported or
+uncertain claims clearly, and avoid declaring a universal winner. Return:
+1. a concise methodology and snapshot date;
+2. a comparison table;
+3. a short best-fit summary by scenario;
+4. a list of Copilot Proxy tradeoffs and gaps;
+5. linked evidence for every material claim.
+```
 
 Enterprise support has two distinct levels: an `enterprise` or `business`
 account-type selector routes an ordinary github.com subscription correctly;
