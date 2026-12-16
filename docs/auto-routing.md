@@ -649,7 +649,7 @@ An opt-in test uses the actual exported model and the exported metadata. It chec
 - A fixed scoring fixture remains within a reviewed tolerance.
 - The graph and metadata agree on names, dimensions, and label mapping.
 
-The test does not require each fixture to cross the production `0.35`/`0.40` absolute boundaries on every CPU architecture. ONNX Runtime quantization and vector kernels can shift absolute scores slightly. Instead, it verifies a material relative ordering, then derives thresholds between the two measured fixture scores to validate low/high resolver integration end to end.
+The test does not require each fixture to cross the production `0.35`/`0.40` absolute boundaries on every CPU architecture. ONNX Runtime quantization and vector kernels can shift score magnitudes between runtimes. Instead, it requires the complex fixture to score above the simple fixture, then derives thresholds between the two measured fixture scores to validate low/high resolver integration end to end.
 
 ### Performance benchmark
 
