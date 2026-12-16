@@ -8,10 +8,13 @@ using System.Text.Json;
 
 namespace CopilotProxy.Services;
 
-public sealed class RouterModelBundleService
+public sealed class ComplexityRouterModelBundleService
 {
     public const string DefaultGitHubRepository = "thgossler/copilot-proxy";
-    public const string ReleaseAssetName = "CopilotProxy-Router-Model.zip";
+    public const string ReleaseAssetName = "CopilotProxy-Complexity-Router-Model.zip";
+    public const string LegacyReleaseAssetName = "CopilotProxy-Router-Model.zip";
+    public const string MetadataFileName = "complexity-router-metadata.json";
+    public const string LegacyMetadataFileName = "router-metadata.json";
 
     private static readonly HashSet<string> ApprovedDownloadHosts = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -22,12 +25,12 @@ public sealed class RouterModelBundleService
 
     private readonly HttpClient _httpClient;
     private readonly ProxyOptions _options;
-    private readonly ILogger<RouterModelBundleService> _logger;
+    private readonly ILogger<ComplexityRouterModelBundleService> _logger;
 
-    public RouterModelBundleService(
+    public ComplexityRouterModelBundleService(
         HttpClient httpClient,
         ProxyOptions options,
-        ILogger<RouterModelBundleService> logger)
+        ILogger<ComplexityRouterModelBundleService> logger)
     {
         _httpClient = httpClient;
         _options = options;
@@ -36,28 +39,29 @@ public sealed class RouterModelBundleService
 
     public async Task PrepareAsync(CancellationToken cancellationToken)
     {
-        var routing = _options.AutoRouting;
-        if (!routing.Enabled && !routing.UpdateModel ||
-            routing.Enabled && !routing.UpdateModel && !AutoRoutingConfiguration.BuildPolicy(routing).IsEnabled)
+        var complexityRouting = _options.AutoRouting;
+        if (!complexityRouting.ComplexityRoutingEnabled && !complexityRouting.UpdateComplexityRouterModel ||
+            complexityRouting.ComplexityRoutingEnabled && !complexityRouting.UpdateComplexityRouterModel &&
+            !AutoRoutingConfiguration.BuildPolicy(complexityRouting).HasDistinctComplexityTargets)
         {
             return;
         }
 
         var existing = ResolveExistingBundle();
-        if (existing != null && !routing.UpdateModel)
+        if (existing != null && !complexityRouting.UpdateComplexityRouterModel)
         {
             ApplyPaths(existing);
-            _logger.LogInformation("Using auto-routing model bundle from {Directory}.", existing);
+            _logger.LogInformation("Using complexity router model bundle from {Directory}.", existing);
             return;
         }
 
-        if (!routing.Download.Enabled)
+        if (!complexityRouting.ComplexityDownload.Enabled)
         {
             if (existing != null)
             {
                 ApplyPaths(existing);
             }
-            _logger.LogWarning("The auto-routing model is unavailable and automatic downloads are disabled; routing will use its fallback tier when possible.");
+            _logger.LogWarning("The complexity router model is unavailable and automatic downloads are disabled; auto-routing will use its fallback tier when possible.");
             return;
         }
 
@@ -65,7 +69,7 @@ public sealed class RouterModelBundleService
         {
             var installed = await DownloadLatestAsync(existing, cancellationToken);
             ApplyPaths(installed);
-            _logger.LogInformation("Auto-routing model bundle is ready at {Directory}.", installed);
+            _logger.LogInformation("Complexity router model bundle is ready at {Directory}.", installed);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -76,11 +80,11 @@ public sealed class RouterModelBundleService
             if (existing != null)
             {
                 ApplyPaths(existing);
-                _logger.LogWarning(exception, "Auto-routing model update failed; retaining the existing bundle at {Directory}.", existing);
+                _logger.LogWarning(exception, "Complexity router model update failed; retaining the existing bundle at {Directory}.", existing);
                 return;
             }
 
-            _logger.LogError(exception, "The auto-routing model could not be downloaded; routing will use its fallback tier when possible.");
+            _logger.LogError(exception, "The complexity router model could not be downloaded; auto-routing will use its fallback tier when possible.");
         }
     }
 
@@ -89,17 +93,18 @@ public sealed class RouterModelBundleService
     internal string? ResolveExistingBundle(string applicationBaseDirectory)
     {
         var candidates = new List<string>();
-        if (!string.IsNullOrWhiteSpace(_options.AutoRouting.RouterModel.ModelPath) &&
-            !string.IsNullOrWhiteSpace(_options.AutoRouting.RouterModel.VocabPath) &&
-            !string.IsNullOrWhiteSpace(_options.AutoRouting.RouterModel.MetadataPath))
+        if (!string.IsNullOrWhiteSpace(_options.AutoRouting.ComplexityRouterModel.ModelPath) &&
+            !string.IsNullOrWhiteSpace(_options.AutoRouting.ComplexityRouterModel.VocabPath) &&
+            !string.IsNullOrWhiteSpace(_options.AutoRouting.ComplexityRouterModel.MetadataPath))
         {
             candidates.AddRange(
             [
-                Path.GetDirectoryName(_options.AutoRouting.RouterModel.ModelPath)!,
-                Path.GetDirectoryName(_options.AutoRouting.RouterModel.VocabPath)!,
-                Path.GetDirectoryName(_options.AutoRouting.RouterModel.MetadataPath)!
+                Path.GetDirectoryName(_options.AutoRouting.ComplexityRouterModel.ModelPath)!,
+                Path.GetDirectoryName(_options.AutoRouting.ComplexityRouterModel.VocabPath)!,
+                Path.GetDirectoryName(_options.AutoRouting.ComplexityRouterModel.MetadataPath)!
             ]);
         }
+        candidates.Add(Path.Combine(applicationBaseDirectory, "Models", "ComplexityRouter"));
         candidates.Add(Path.Combine(applicationBaseDirectory, "Models", "Router"));
         candidates.Add(GetUserCacheDirectory());
 
@@ -125,11 +130,13 @@ public sealed class RouterModelBundleService
         {
             "model_quantized.onnx",
             "tokenizer.json",
-            "router-metadata.json",
             "SHA256SUMS"
         };
-        if (!required.All(file => File.Exists(Path.Combine(directory, file)) &&
-                                  !LooksLikeGitLfsPointer(Path.Combine(directory, file))))
+        var metadataPath = ResolveMetadataPath(directory);
+        if (metadataPath == null ||
+            !required.All(file => File.Exists(Path.Combine(directory, file)) &&
+                                  !LooksLikeGitLfsPointer(Path.Combine(directory, file))) ||
+            LooksLikeGitLfsPointer(metadataPath))
         {
             return false;
         }
@@ -143,7 +150,7 @@ public sealed class RouterModelBundleService
         var cacheDirectory = GetUserCacheDirectory();
         var stateDirectory = Path.GetDirectoryName(cacheDirectory)!;
         Directory.CreateDirectory(stateDirectory);
-        var lockPath = Path.Combine(stateDirectory, "router-update.lock");
+        var lockPath = Path.Combine(stateDirectory, "complexity-router-update.lock");
         using var updateLock = await AcquireLockAsync(lockPath, cancellationToken);
 
         var current = ResolveExistingBundle();
@@ -153,12 +160,14 @@ public sealed class RouterModelBundleService
         }
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(_options.AutoRouting.Download.Timeout);
-        var repository = NormalizeRepository(_options.AutoRouting.Download.GitHubRepository);
+        timeout.CancelAfter(_options.AutoRouting.ComplexityDownload.Timeout);
+        var repository = NormalizeRepository(_options.AutoRouting.ComplexityDownload.GitHubRepository);
         var release = await GetLatestReleaseAsync(repository, timeout.Token);
         var asset = release.Assets.FirstOrDefault(item =>
-            string.Equals(item.Name, ReleaseAssetName, StringComparison.OrdinalIgnoreCase))
-            ?? throw new InvalidOperationException(
+                string.Equals(item.Name, ReleaseAssetName, StringComparison.OrdinalIgnoreCase)) ??
+            release.Assets.FirstOrDefault(item =>
+                string.Equals(item.Name, LegacyReleaseAssetName, StringComparison.OrdinalIgnoreCase)) ??
+            throw new InvalidOperationException(
                 $"GitHub release '{release.TagName}' does not contain '{ReleaseAssetName}'.");
 
         var statePath = Path.Combine(cacheDirectory, "release-state.json");
@@ -167,7 +176,7 @@ public sealed class RouterModelBundleService
             File.Exists(statePath))
         {
             await using var stateStream = File.OpenRead(statePath);
-            var state = await JsonSerializer.DeserializeAsync<RouterReleaseState>(
+            var state = await JsonSerializer.DeserializeAsync<ComplexityRouterReleaseState>(
                 stateStream,
                 cancellationToken: timeout.Token);
             if (state != null &&
@@ -175,12 +184,12 @@ public sealed class RouterModelBundleService
                 string.Equals(state.TagName, release.TagName, StringComparison.Ordinal) &&
                 state.AssetId == asset.Id)
             {
-                _logger.LogInformation("Auto-routing model bundle {TagName} is already current.", release.TagName);
+                _logger.LogInformation("Complexity router model bundle {TagName} is already current.", release.TagName);
                 return existingDirectory;
             }
         }
 
-        var temporaryRoot = Path.Combine(stateDirectory, $"router-download-{Guid.NewGuid():N}");
+        var temporaryRoot = Path.Combine(stateDirectory, $"complexity-router-download-{Guid.NewGuid():N}");
         var archivePath = Path.Combine(temporaryRoot, ReleaseAssetName);
         Directory.CreateDirectory(temporaryRoot);
         try
@@ -189,14 +198,15 @@ public sealed class RouterModelBundleService
             var extracted = Path.Combine(temporaryRoot, "bundle");
             ExtractBundle(archivePath, extracted);
             VerifyChecksums(extracted, throwOnFailure: true, requireCompleteManifest: true);
-            var metadataPath = Path.Combine(extracted, "router-metadata.json");
+            var metadataPath = ResolveMetadataPath(extracted) ??
+                throw new InvalidDataException("Downloaded complexity router metadata is missing.");
             await ValidateMetadataAsync(metadataPath, timeout.Token);
             await File.WriteAllTextAsync(
                 Path.Combine(extracted, "release-state.json"),
-                JsonSerializer.Serialize(new RouterReleaseState(repository, release.TagName, asset.Id)),
+                JsonSerializer.Serialize(new ComplexityRouterReleaseState(repository, release.TagName, asset.Id)),
                 timeout.Token);
             PromoteAtomically(extracted, cacheDirectory);
-            _logger.LogInformation("Updated auto-routing model bundle to release {TagName}.", release.TagName);
+            _logger.LogInformation("Updated complexity router model bundle to release {TagName}.", release.TagName);
             return cacheDirectory;
         }
         finally
@@ -233,7 +243,7 @@ public sealed class RouterModelBundleService
             if (!string.Equals(current.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
                 !ApprovedDownloadHosts.Contains(current.Host))
             {
-                throw new InvalidOperationException($"Router model download redirected to unapproved URL '{current}'.");
+                throw new InvalidOperationException($"Complexity router model download redirected to unapproved URL '{current}'.");
             }
 
             using var request = new HttpRequestMessage(HttpMethod.Get, current);
@@ -243,7 +253,7 @@ public sealed class RouterModelBundleService
             {
                 if (response.Headers.Location == null)
                 {
-                    throw new InvalidOperationException("Router model download returned a redirect without a location.");
+                    throw new InvalidOperationException("Complexity router model download returned a redirect without a location.");
                 }
                 current = response.Headers.Location.IsAbsoluteUri
                     ? response.Headers.Location
@@ -257,7 +267,7 @@ public sealed class RouterModelBundleService
             return;
         }
 
-        throw new InvalidOperationException("Router model download exceeded the redirect limit.");
+        throw new InvalidOperationException("Complexity router model download exceeded the redirect limit.");
     }
 
     private static void ExtractBundle(string archivePath, string destination)
@@ -272,7 +282,8 @@ public sealed class RouterModelBundleService
             "sentencepiece.bpe.model",
             "config.json",
             "LICENSE",
-            "router-metadata.json",
+            MetadataFileName,
+            LegacyMetadataFileName,
             "SHA256SUMS"
         };
         using var archive = ZipFile.OpenRead(archivePath);
@@ -285,7 +296,7 @@ public sealed class RouterModelBundleService
             var fileName = Path.GetFileName(entry.FullName);
             if (!allowed.Contains(fileName) || entry.FullName.Contains("..", StringComparison.Ordinal))
             {
-                throw new InvalidDataException($"Router model archive contains unapproved entry '{entry.FullName}'.");
+                throw new InvalidDataException($"Complexity router model archive contains unapproved entry '{entry.FullName}'.");
             }
             entry.ExtractToFile(Path.Combine(destination, fileName), overwrite: true);
         }
@@ -319,7 +330,7 @@ public sealed class RouterModelBundleService
                 var actualPath = Path.Combine(directory, name);
                 if (!File.Exists(actualPath) || !string.Equals(HashFile(actualPath), expected, StringComparison.OrdinalIgnoreCase))
                 {
-                    throw new InvalidDataException($"Checksum verification failed for router asset '{name}'.");
+                    throw new InvalidDataException($"Checksum verification failed for complexity router asset '{name}'.");
                 }
                 listedFiles.Add(name);
                 verified++;
@@ -335,7 +346,7 @@ public sealed class RouterModelBundleService
                     .ToHashSet(StringComparer.OrdinalIgnoreCase);
                 if (!payloadFiles.SetEquals(listedFiles))
                 {
-                    throw new InvalidDataException("The router checksum manifest does not list every bundle file exactly once.");
+                    throw new InvalidDataException("The complexity router checksum manifest does not list every bundle file exactly once.");
                 }
             }
             return verified > 0;
@@ -349,13 +360,13 @@ public sealed class RouterModelBundleService
     private static async Task ValidateMetadataAsync(string path, CancellationToken cancellationToken)
     {
         await using var stream = File.OpenRead(path);
-        var metadata = await JsonSerializer.DeserializeAsync<RouterModelMetadata>(stream, JsonOptions, cancellationToken)
-            ?? throw new InvalidDataException("Downloaded router metadata is empty.");
+        var metadata = await JsonSerializer.DeserializeAsync<ComplexityRouterMetadata>(stream, JsonOptions, cancellationToken)
+            ?? throw new InvalidDataException("Downloaded complexity router metadata is empty.");
         if (!string.Equals(metadata.SourceModel, "routellm/bert_gpt4_augmented", StringComparison.Ordinal) ||
             metadata.StrongLabelIndex is < 0 or > 2 ||
             metadata.LogitCount != 3)
         {
-            throw new InvalidDataException("Downloaded router metadata does not describe the supported RouteLLM model.");
+            throw new InvalidDataException("Downloaded complexity router metadata does not describe the supported RouteLLM model.");
         }
     }
 
@@ -386,22 +397,34 @@ public sealed class RouterModelBundleService
 
     private void ApplyPaths(string directory)
     {
-        _options.AutoRouting.RouterModel.ModelPath = Path.Combine(directory, "model_quantized.onnx");
-        _options.AutoRouting.RouterModel.VocabPath = Path.Combine(directory, "tokenizer.json");
-        _options.AutoRouting.RouterModel.MetadataPath = Path.Combine(directory, "router-metadata.json");
+        _options.AutoRouting.ComplexityRouterModel.ModelPath = Path.Combine(directory, "model_quantized.onnx");
+        _options.AutoRouting.ComplexityRouterModel.VocabPath = Path.Combine(directory, "tokenizer.json");
+        _options.AutoRouting.ComplexityRouterModel.MetadataPath = ResolveMetadataPath(directory) ??
+            throw new InvalidDataException("The complexity router metadata file is missing.");
+    }
+
+    private static string? ResolveMetadataPath(string directory)
+    {
+        var canonicalPath = Path.Combine(directory, MetadataFileName);
+        if (File.Exists(canonicalPath))
+        {
+            return canonicalPath;
+        }
+        var legacyPath = Path.Combine(directory, LegacyMetadataFileName);
+        return File.Exists(legacyPath) ? legacyPath : null;
     }
 
     private string GetUserCacheDirectory()
     {
-        if (!string.IsNullOrWhiteSpace(_options.AutoRouting.Download.CacheDirectory))
+        if (!string.IsNullOrWhiteSpace(_options.AutoRouting.ComplexityDownload.CacheDirectory))
         {
-            return PlatformPath.GetFullPath(_options.AutoRouting.Download.CacheDirectory);
+            return PlatformPath.GetFullPath(_options.AutoRouting.ComplexityDownload.CacheDirectory);
         }
 
         return Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             ".copilot-proxy",
-            "router");
+            "complexity-router");
     }
 
     private static bool LooksLikeGitLfsPointer(string path)
@@ -449,7 +472,7 @@ public sealed class RouterModelBundleService
         PropertyNameCaseInsensitive = true
     };
 
-    private sealed record RouterReleaseState(string Repository, string TagName, long AssetId);
+    private sealed record ComplexityRouterReleaseState(string Repository, string TagName, long AssetId);
 
     private sealed class GitHubRelease
     {

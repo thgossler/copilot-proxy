@@ -10,27 +10,27 @@ using Microsoft.ML.Tokenizers;
 
 namespace CopilotProxy.Services;
 
-public interface IBertDifficultyRouter : IDisposable
+public interface IComplexityRouter : IDisposable
 {
     bool IsAvailable { get; }
-    Task<DifficultyPrediction> PredictStrongWinRateAsync(string prompt, CancellationToken cancellationToken);
+    Task<ComplexityPrediction> PredictComplexityAsync(string prompt, CancellationToken cancellationToken);
 }
 
-public sealed record DifficultyPrediction(double StrongWinRate, TimeSpan Latency);
+public sealed record ComplexityPrediction(double StrongWinRate, TimeSpan Latency);
 
-public sealed class BertDifficultyRouter : IBertDifficultyRouter
+public sealed class ComplexityRouter : IComplexityRouter
 {
-    private readonly AutoRoutingRouterModelOptions _options;
-    private readonly ILogger<BertDifficultyRouter> _logger;
+    private readonly AutoRoutingComplexityRouterModelOptions _options;
+    private readonly ILogger<ComplexityRouter> _logger;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly SemaphoreSlim _initializationGate = new(1, 1);
     private InferenceSession? _session;
     private SentencePieceTokenizer? _tokenizer;
-    private RouterModelMetadata? _metadata;
+    private ComplexityRouterMetadata? _metadata;
     private bool _initialized;
     private bool _disposed;
 
-    public BertDifficultyRouter(AutoRoutingRouterModelOptions options, ILogger<BertDifficultyRouter> logger)
+    public ComplexityRouter(AutoRoutingComplexityRouterModelOptions options, ILogger<ComplexityRouter> logger)
     {
         _options = options;
         _logger = logger;
@@ -38,7 +38,7 @@ public sealed class BertDifficultyRouter : IBertDifficultyRouter
 
     public bool IsAvailable => _initialized && _session != null && _tokenizer != null && _metadata != null;
 
-    public async Task<DifficultyPrediction> PredictStrongWinRateAsync(
+    public async Task<ComplexityPrediction> PredictComplexityAsync(
         string prompt,
         CancellationToken cancellationToken)
     {
@@ -46,7 +46,7 @@ public sealed class BertDifficultyRouter : IBertDifficultyRouter
         await EnsureInitializedAsync(cancellationToken);
         if (!IsAvailable)
         {
-            throw new InvalidOperationException("The local difficulty router is unavailable.");
+            throw new InvalidOperationException("The local complexity router is unavailable.");
         }
 
         var stopwatch = Stopwatch.StartNew();
@@ -82,19 +82,19 @@ public sealed class BertDifficultyRouter : IBertDifficultyRouter
             if (output == null)
             {
                 throw new InvalidOperationException(
-                    $"The router ONNX graph did not return output '{_metadata.OutputName}'.");
+                    $"The complexity router ONNX graph did not return output '{_metadata.OutputName}'.");
             }
 
             var logits = output.AsTensor<float>().ToArray();
             if (logits.Length != _metadata.LogitCount)
             {
                 throw new InvalidOperationException(
-                    $"The router ONNX graph returned {logits.Length} logits; exactly {_metadata.LogitCount} were expected.");
+                    $"The complexity router ONNX graph returned {logits.Length} logits; exactly {_metadata.LogitCount} were expected.");
             }
 
             var score = StableSoftmax(logits, _metadata.StrongLabelIndex);
             stopwatch.Stop();
-            return new DifficultyPrediction(score, stopwatch.Elapsed);
+            return new ComplexityPrediction(score, stopwatch.Elapsed);
         }
         finally
         {
@@ -189,7 +189,7 @@ public sealed class BertDifficultyRouter : IBertDifficultyRouter
                 ValidateGraph(_session, _metadata);
                 _initialized = true;
                 _logger.LogInformation(
-                    "Loaded auto-routing model {SourceModel} at revision {Revision} from {ModelPath}.",
+                    "Loaded complexity router model {SourceModel} at revision {Revision} from {ModelPath}.",
                     _metadata.SourceModel,
                     _metadata.SourceRevision,
                     paths.ModelPath);
@@ -201,9 +201,9 @@ public sealed class BertDifficultyRouter : IBertDifficultyRouter
                 _tokenizer = null;
                 _metadata = null;
                 _initialized = false;
-                _logger.LogError(exception, "The local auto-routing ONNX model could not be initialized.");
+                _logger.LogError(exception, "The local complexity router ONNX model could not be initialized.");
                 throw new InvalidOperationException(
-                    "The local auto-routing model is unavailable; the configured fallback target will be used.",
+                    "The local complexity router model is unavailable; the configured fallback target will be used.",
                     exception);
             }
         }
@@ -232,31 +232,31 @@ public sealed class BertDifficultyRouter : IBertDifficultyRouter
         return result;
     }
 
-    private RouterPaths ResolvePaths()
+    private ComplexityRouterPaths ResolvePaths()
     {
-        var routerDirectory = Path.Combine(AppContext.BaseDirectory, "Models", "Router");
-        var modelPath = _options.ModelPath ?? Path.Combine(routerDirectory, "model_quantized.onnx");
-        var vocabPath = _options.VocabPath ?? Path.Combine(routerDirectory, "tokenizer.json");
-        var metadataPath = _options.MetadataPath ?? Path.Combine(routerDirectory, "router-metadata.json");
-        return new RouterPaths(
+        var complexityRouterDirectory = Path.Combine(AppContext.BaseDirectory, "Models", "ComplexityRouter");
+        var modelPath = _options.ModelPath ?? Path.Combine(complexityRouterDirectory, "model_quantized.onnx");
+        var vocabPath = _options.VocabPath ?? Path.Combine(complexityRouterDirectory, "tokenizer.json");
+        var metadataPath = _options.MetadataPath ?? Path.Combine(complexityRouterDirectory, "complexity-router-metadata.json");
+        return new ComplexityRouterPaths(
             PlatformPath.GetFullPath(modelPath),
             PlatformPath.GetFullPath(vocabPath),
             PlatformPath.GetFullPath(metadataPath));
     }
 
-    private static async Task<RouterModelMetadata> ReadMetadataAsync(string path, CancellationToken cancellationToken)
+    private static async Task<ComplexityRouterMetadata> ReadMetadataAsync(string path, CancellationToken cancellationToken)
     {
         await using var stream = File.OpenRead(path);
-        return await JsonSerializer.DeserializeAsync<RouterModelMetadata>(stream, RouterJsonOptions, cancellationToken)
-            ?? throw new InvalidDataException($"Router metadata '{path}' is empty.");
+        return await JsonSerializer.DeserializeAsync<ComplexityRouterMetadata>(stream, ComplexityRouterJsonOptions, cancellationToken)
+            ?? throw new InvalidDataException($"Complexity router metadata '{path}' is empty.");
     }
 
-    private static void ValidateGraph(InferenceSession session, RouterModelMetadata metadata)
+    private static void ValidateGraph(InferenceSession session, ComplexityRouterMetadata metadata)
     {
         if (metadata.LogitCount != 3 || string.IsNullOrWhiteSpace(metadata.OutputName) ||
             metadata.StrongLabelIndex < 0 || metadata.StrongLabelIndex >= metadata.LogitCount)
         {
-            throw new InvalidDataException("Router metadata must describe a valid three-class output and strong label index.");
+            throw new InvalidDataException("Complexity router metadata must describe a valid three-class output and strong label index.");
         }
 
         ValidateInput(session, metadata.Inputs.InputIds);
@@ -294,18 +294,18 @@ public sealed class BertDifficultyRouter : IBertDifficultyRouter
         }
     }
 
-    private static readonly JsonSerializerOptions RouterJsonOptions = new(JsonSerializerDefaults.Web)
+    private static readonly JsonSerializerOptions ComplexityRouterJsonOptions = new(JsonSerializerDefaults.Web)
     {
         PropertyNameCaseInsensitive = true
     };
 
-    private sealed record RouterPaths(
+    private sealed record ComplexityRouterPaths(
         string ModelPath,
         string VocabPath,
         string MetadataPath);
 }
 
-public sealed class RouterModelMetadata
+public sealed class ComplexityRouterMetadata
 {
     [JsonPropertyName("sourceModel")]
     public string SourceModel { get; set; } = string.Empty;

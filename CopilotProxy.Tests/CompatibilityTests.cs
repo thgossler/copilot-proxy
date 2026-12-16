@@ -304,8 +304,8 @@ public class CompatibilityTests
         {
             AutoRouting = new AutoRoutingOptions
             {
-                Enabled = low != null || middle != null || high != null,
-                Targets = new AutoRoutingTargetOptions
+                Complexity = new AutoRoutingComplexityOptions { Enabled = low != null || middle != null || high != null },
+                ComplexityTargets = new AutoRoutingComplexityTargetsOptions
                 {
                     Low = low == null ? null : AutoRoutingConfiguration.ParseTarget(low, "low"),
                     Middle = middle == null ? null : AutoRoutingConfiguration.ParseTarget(middle, "middle"),
@@ -325,8 +325,8 @@ public class CompatibilityTests
             Custom = new CustomProviderOptions { Type = "openai", BaseUrl = "http://127.0.0.1:8080/v1" },
             AutoRouting = new AutoRoutingOptions
             {
-                Enabled = true,
-                Targets = new AutoRoutingTargetOptions
+                Complexity = new AutoRoutingComplexityOptions { Enabled = true },
+                ComplexityTargets = new AutoRoutingComplexityTargetsOptions
                 {
                     Low = new AutoRoutingTarget { Provider = "custom", Model = "small" },
                     High = new AutoRoutingTarget { Provider = "copilot", Model = "large" }
@@ -370,11 +370,11 @@ public class CompatibilityTests
             foreach (var option in options.All) root.Add(option);
             var parse = root.Parse(
             [
-                "--auto-routing",
-                "--auto-routing-low", "custom:small",
-                "--auto-routing-high", "copilot:auto",
-                "--auto-routing-low-context-tokens", "262144",
-                "--auto-routing-high-context-tokens", "1048576",
+                "--auto-routing-complexity",
+                "--auto-routing-complexity-low", "custom:small",
+                "--auto-routing-complexity-high", "copilot:auto",
+                "--auto-routing-complexity-low-context-tokens", "262144",
+                "--auto-routing-complexity-high-context-tokens", "1048576",
                 "--auto-routing-output-reserve-tokens", "8192",
                 "--custom-provider-base-url", "http://127.0.0.1:8080/v1",
                 "--auto-routing-init", configPath
@@ -383,16 +383,29 @@ public class CompatibilityTests
             Assert.Empty(parse.Errors);
             var bound = options.Bind(parse);
 
-            Assert.True(bound.AutoRouting.Enabled);
+            Assert.True(bound.AutoRouting.Complexity.Enabled);
             Assert.Equal("router", bound.AutoRouting.VirtualModel);
-            Assert.Equal("small", bound.AutoRouting.Targets.Low?.Model);
-            Assert.Equal(262144, bound.AutoRouting.Targets.Low?.ContextWindowTokens);
-            Assert.Equal("auto", bound.AutoRouting.Targets.High?.Model);
-            Assert.Equal(1048576, bound.AutoRouting.Targets.High?.ContextWindowTokens);
+            Assert.Equal("small", bound.AutoRouting.ComplexityTargets.Low?.Model);
+            Assert.Equal(262144, bound.AutoRouting.ComplexityTargets.Low?.ContextWindowTokens);
+            Assert.Equal("auto", bound.AutoRouting.ComplexityTargets.High?.Model);
+            Assert.Equal(1048576, bound.AutoRouting.ComplexityTargets.High?.ContextWindowTokens);
             Assert.Equal(8192, bound.AutoRouting.Context.DefaultOutputReserveTokens);
             Assert.Equal("http://127.0.0.1:8080/v1", bound.AutoRouting.Providers.Custom.BaseUrl);
             Assert.False(bound.Custom.IsConfigured);
             Assert.True(File.Exists(configPath));
+            using var generated = JsonDocument.Parse(File.ReadAllText(configPath));
+            Assert.True(generated.RootElement.TryGetProperty("complexityTargets", out _));
+            Assert.True(generated.RootElement.TryGetProperty("complexityThresholds", out _));
+            Assert.True(generated.RootElement.TryGetProperty("complexityRouterModel", out _));
+            Assert.True(generated.RootElement.TryGetProperty("complexityDownload", out _));
+            Assert.True(generated.RootElement.TryGetProperty("complexityEscalation", out _));
+            Assert.True(generated.RootElement.TryGetProperty("stickiness", out _));
+            Assert.False(generated.RootElement.TryGetProperty("targets", out _));
+            Assert.False(generated.RootElement.TryGetProperty("thresholds", out _));
+            Assert.False(generated.RootElement.TryGetProperty("routerModel", out _));
+            Assert.False(generated.RootElement.TryGetProperty("download", out _));
+            Assert.False(generated.RootElement.TryGetProperty("escalation", out _));
+            Assert.False(generated.RootElement.TryGetProperty("enabled", out _));
         }
         finally
         {
@@ -401,12 +414,130 @@ public class CompatibilityTests
     }
 
     [Fact]
+    public void AutoRoutingCli_AcceptsLegacyComplexityArguments()
+    {
+        var options = new ProxyCommandLineOptions();
+        var root = new RootCommand();
+        foreach (var option in options.All) root.Add(option);
+        var parse = root.Parse([
+            "--auto-routing",
+            "--auto-routing-low", "custom:small",
+            "--auto-routing-high", "copilot:large",
+            "--auto-routing-model-path", "complexity.onnx",
+            "--update-model",
+            "--custom-provider-base-url", "http://127.0.0.1:8080/v1"
+        ]);
+
+        Assert.Empty(parse.Errors);
+        var bound = options.Bind(parse);
+        Assert.True(bound.AutoRouting.ComplexityRoutingEnabled);
+        Assert.Equal("small", bound.AutoRouting.ComplexityTargets.Low?.Model);
+        Assert.True(bound.AutoRouting.UpdateComplexityRouterModel);
+        Assert.Equal(Path.GetFullPath("complexity.onnx"), bound.AutoRouting.ComplexityRouterModel.ModelPath);
+    }
+
+    [Fact]
+    public void AutoRoutingConfiguration_AllowsEmbeddingOnlyWithSharedFallbackTier()
+    {
+        var options = new AutoRoutingOptions
+        {
+            Complexity = new AutoRoutingComplexityOptions { Enabled = false },
+            Content = new AutoRoutingContentOptions
+            {
+                Enabled = true,
+                Routes =
+                [
+                    new AutoRoutingContentRouteOptions
+                    {
+                        Name = "knowledge-base",
+                        Target = "custom:knowledge-model",
+                        Examples = ["Search the internal knowledge base", "Find company documentation"]
+                    }
+                ]
+            },
+            ComplexityTargets = new AutoRoutingComplexityTargetsOptions
+            {
+                Middle = new AutoRoutingTarget { Provider = "copilot", Model = "general" }
+            },
+            FallbackTier = "middle",
+            Providers = new AutoRoutingProviderOptions
+            {
+                Custom = new AutoRoutingCustomProviderOptions { BaseUrl = "http://127.0.0.1:8080/v1" }
+            }
+        };
+
+        AutoRoutingConfiguration.Validate(options);
+
+        Assert.True(options.ContentRoutingEnabled);
+        Assert.False(options.ComplexityRoutingEnabled);
+        Assert.True(options.RoutingEnabled);
+        Assert.True(AutoRoutingConfiguration.BuildPolicy(options).HasFallbackTarget);
+        Assert.True(AutoRoutingConfiguration.UsesCopilotProvider(options));
+        Assert.True(AutoRoutingConfiguration.UsesCustomProvider(options));
+    }
+
+    [Fact]
+    public void AutoRoutingConfiguration_IgnoresInactiveTierProvidersInEmbeddingOnlyMode()
+    {
+        var options = new AutoRoutingOptions
+        {
+            Complexity = new AutoRoutingComplexityOptions { Enabled = false },
+            Content = new AutoRoutingContentOptions
+            {
+                Enabled = true,
+                Routes =
+                [
+                    new AutoRoutingContentRouteOptions
+                    {
+                        Name = "knowledge-base",
+                        Target = "copilot:knowledge-model",
+                        Examples = ["Search the knowledge base", "Find internal documentation"]
+                    }
+                ]
+            },
+            ComplexityTargets = new AutoRoutingComplexityTargetsOptions
+            {
+                Low = new AutoRoutingTarget { Provider = "custom", Model = "unused" },
+                Middle = new AutoRoutingTarget { Provider = "copilot", Model = "general" }
+            },
+            FallbackTier = "middle"
+        };
+
+        AutoRoutingConfiguration.Validate(options);
+
+        Assert.True(AutoRoutingConfiguration.UsesCopilotProvider(options));
+        Assert.False(AutoRoutingConfiguration.UsesCustomProvider(options));
+    }
+
+    [Fact]
+    public void AutoRoutingConfiguration_IgnoresContentRulesWhenContentDisabled()
+    {
+        var options = new AutoRoutingOptions
+        {
+            Complexity = new AutoRoutingComplexityOptions { Enabled = true },
+            ComplexityTargets = new AutoRoutingComplexityTargetsOptions
+            {
+                Low = new AutoRoutingTarget { Provider = "copilot", Model = "small" },
+                High = new AutoRoutingTarget { Provider = "copilot", Model = "large" }
+            },
+            Content = new AutoRoutingContentOptions
+            {
+                Routes = [new AutoRoutingContentRouteOptions { Name = "unused" }]
+            }
+        };
+
+        AutoRoutingConfiguration.Validate(options);
+        Assert.True(options.ComplexityRoutingEnabled);
+        Assert.False(options.ContentRoutingEnabled);
+    }
+
+    [Fact]
     public void AutoRoutingConfiguration_ReservesCopilotAutoModelName()
     {
         var options = new AutoRoutingOptions
         {
             VirtualModel = "auto",
-            Targets = new AutoRoutingTargetOptions
+            ComplexityTargets = new AutoRoutingComplexityTargetsOptions
             {
                 Low = new AutoRoutingTarget { Provider = "custom", Model = "small" },
                 High = new AutoRoutingTarget { Provider = "copilot", Model = "large" }
@@ -422,7 +553,7 @@ public class CompatibilityTests
     {
         var options = new AutoRoutingOptions
         {
-            Targets = new AutoRoutingTargetOptions
+            ComplexityTargets = new AutoRoutingComplexityTargetsOptions
             {
                 Low = AutoRoutingConfiguration.ParseTarget("custom:qwen", "low"),
                 Middle = AutoRoutingConfiguration.ParseTarget("copilot:gpt", "middle")
@@ -433,23 +564,23 @@ public class CompatibilityTests
             AutoRoutingConfiguration.ParseTarget("openai:qwen", "low"));
         var policy = AutoRoutingConfiguration.BuildPolicy(options);
 
-        Assert.True(policy.IsEnabled);
-        Assert.True(policy.UsesCustom);
-        Assert.True(policy.UsesCopilot);
-        Assert.Equal(AutoRoutingTier.Middle, policy.FallbackTier);
+        Assert.True(policy.IsComplexityEnabled);
+        Assert.True(policy.UsesComplexityCustom);
+        Assert.True(policy.UsesComplexityCopilot);
+        Assert.Equal(AutoRoutingComplexityTier.Middle, policy.FallbackTier);
 
-        options.Targets.Middle = null;
-        Assert.False(AutoRoutingConfiguration.BuildPolicy(options).IsEnabled);
+        options.ComplexityTargets.Middle = null;
+        Assert.False(AutoRoutingConfiguration.BuildPolicy(options).IsComplexityEnabled);
         AutoRoutingConfiguration.Validate(options);
     }
 
     [Theory]
-    [InlineData(0.2, AutoRoutingTier.Low)]
-    [InlineData(0.5, AutoRoutingTier.Middle)]
-    [InlineData(0.8, AutoRoutingTier.High)]
-    public async Task AutoModelResolver_SelectsTierByDifficulty(double score, AutoRoutingTier expected)
+    [InlineData(0.2, AutoRoutingComplexityTier.Low)]
+    [InlineData(0.5, AutoRoutingComplexityTier.Middle)]
+    [InlineData(0.8, AutoRoutingComplexityTier.High)]
+    public async Task AutoModelResolver_SelectsTierByDifficulty(double score, AutoRoutingComplexityTier expected)
     {
-        var router = new FakeDifficultyRouter(score);
+        var router = new FakeComplexityRouter(score);
         var resolver = CreateAutoResolver(router);
 
         var decision = await resolver.ResolveAsync(
@@ -465,9 +596,202 @@ public class CompatibilityTests
     }
 
     [Fact]
+    public async Task AutoModelResolver_ContentMatch_BypassesComplexityRouting()
+    {
+        var complexity = new FakeComplexityRouter(0.9);
+        var content = new FakeContentVectorRouter(new ContentRouteMatch(
+            "knowledge-base",
+            new AutoRoutingTarget { Provider = "custom", Model = "knowledge-model" },
+            1_000_000,
+            0.91,
+            Sticky: false,
+            Latency: TimeSpan.FromMilliseconds(2)));
+        var resolver = CreateAutoResolver(complexity, content);
+
+        var decision = await resolver.ResolveAsync(
+            new AutoRoutingResolutionRequest(
+                [new AutoRoutingHistoryMessage("user", "Search the internal knowledge base")],
+                null,
+                false),
+            CancellationToken.None);
+
+        Assert.Equal("knowledge-model", decision.Target.Model);
+        Assert.Equal("knowledge-base", decision.ContentRoute);
+        Assert.Equal("content-vector:knowledge-base", decision.Reason);
+        Assert.False(decision.Sticky);
+        Assert.Equal(0, complexity.PredictionCount);
+    }
+
+    [Fact]
+    public async Task AutoModelResolver_ContentMiss_ContinuesComplexityRouting()
+    {
+        var complexity = new FakeComplexityRouter(0.9);
+        var resolver = CreateAutoResolver(complexity, new FakeContentVectorRouter());
+
+        var decision = await resolver.ResolveAsync(
+            new AutoRoutingResolutionRequest(
+                [new AutoRoutingHistoryMessage("user", "Design a distributed consensus protocol")],
+                null,
+                false),
+            CancellationToken.None);
+
+        Assert.Equal(AutoRoutingComplexityTier.High, decision.Tier);
+        Assert.Equal("score", decision.Reason);
+        Assert.Equal(1, complexity.PredictionCount);
+    }
+
+    [Fact]
+    public async Task AutoModelResolver_EmbeddingOnly_UsesExistingFallbackTierOnMiss()
+    {
+        var options = new ProxyOptions
+        {
+            AutoRouting = new AutoRoutingOptions
+            {
+                Complexity = new AutoRoutingComplexityOptions { Enabled = false },
+                Content = new AutoRoutingContentOptions
+                {
+                    Enabled = true,
+                    Routes =
+                    [
+                        new AutoRoutingContentRouteOptions
+                        {
+                            Name = "knowledge-base",
+                            Target = "custom:knowledge-model",
+                            Examples = ["Search internal documents", "Look up company policy"]
+                        }
+                    ]
+                },
+                ComplexityTargets = new AutoRoutingComplexityTargetsOptions
+                {
+                    Middle = new AutoRoutingTarget { Provider = "copilot", Model = "fallback-model" }
+                },
+                FallbackTier = "middle",
+                Providers = new AutoRoutingProviderOptions
+                {
+                    Custom = new AutoRoutingCustomProviderOptions { BaseUrl = "http://127.0.0.1:8080/v1" }
+                }
+            }
+        };
+        var complexity = new FakeComplexityRouter(0.9);
+        var resolver = new AutoModelResolver(
+            options,
+            complexity,
+            NullLogger<AutoModelResolver>.Instance,
+            new FakeContentVectorRouter());
+
+        var decision = await resolver.ResolveAsync(
+            new AutoRoutingResolutionRequest(
+                [new AutoRoutingHistoryMessage("user", "No semantic route applies")],
+                null,
+                false),
+            CancellationToken.None);
+
+        Assert.Equal("fallback-model", decision.Target.Model);
+        Assert.Equal(AutoRoutingComplexityTier.Middle, decision.Tier);
+        Assert.Equal("fallback", decision.Reason);
+        Assert.Equal(0, complexity.PredictionCount);
+    }
+
+    [Fact]
+    public async Task AutoModelResolver_ContentRouter_UsesLatestTwoUserTurnsOnly()
+    {
+        var content = new FakeContentVectorRouter();
+        var resolver = CreateAutoResolver(new FakeComplexityRouter(0.1), content);
+
+        await resolver.ResolveAsync(
+            new AutoRoutingResolutionRequest(
+            [
+                new AutoRoutingHistoryMessage("system", "ignored"),
+                new AutoRoutingHistoryMessage("user", "old user turn"),
+                new AutoRoutingHistoryMessage("assistant", "ignored assistant"),
+                new AutoRoutingHistoryMessage("user", "previous relevant turn"),
+                new AutoRoutingHistoryMessage("user", "latest relevant turn")
+            ],
+            null,
+            false),
+            CancellationToken.None);
+
+        Assert.Equal("previous relevant turn\nlatest relevant turn", content.LastInput);
+    }
+
+    [Fact]
+    public async Task AutoModelResolver_ContentFailure_ContinuesComplexityRouting()
+    {
+        var complexity = new FakeComplexityRouter(0.8);
+        var resolver = CreateAutoResolver(
+            complexity,
+            new FakeContentVectorRouter(exception: new InvalidOperationException("embedding failed")));
+
+        var decision = await resolver.ResolveAsync(
+            new AutoRoutingResolutionRequest(
+                [new AutoRoutingHistoryMessage("user", "Keep routing locally")],
+                null,
+                false),
+            CancellationToken.None);
+
+        Assert.Equal("score", decision.Reason);
+        Assert.Equal(AutoRoutingComplexityTier.High, decision.Tier);
+        Assert.Equal(1, complexity.PredictionCount);
+    }
+
+    [Fact]
+    public async Task AutoModelResolver_NonStickyContentMatch_IsNotRemembered()
+    {
+        var complexity = new FakeComplexityRouter(0.8);
+        var content = new FakeContentVectorRouter(new ContentRouteMatch(
+            "knowledge-base",
+            new AutoRoutingTarget { Provider = "custom", Model = "knowledge-model" },
+            1_000_000,
+            0.91,
+            Sticky: false,
+            Latency: TimeSpan.Zero));
+        var resolver = CreateAutoResolver(complexity, content);
+        var request = new AutoRoutingResolutionRequest(
+            [new AutoRoutingHistoryMessage("user", "Search internal policy")],
+            "non-sticky-content",
+            false);
+
+        var first = await resolver.ResolveAsync(request, CancellationToken.None);
+        content.Match = null;
+        var second = await resolver.ResolveAsync(request, CancellationToken.None);
+
+        Assert.Equal("knowledge-model", first.Target.Model);
+        Assert.False(first.Sticky);
+        Assert.Equal("score", second.Reason);
+        Assert.Equal(AutoRoutingComplexityTier.High, second.Tier);
+    }
+
+    [Fact]
+    public async Task AutoModelResolver_ContentTargetContextOverflow_DoesNotPromote()
+    {
+        var content = new FakeContentVectorRouter(new ContentRouteMatch(
+            "small-context",
+            new AutoRoutingTarget { Provider = "custom", Model = "small-context-model" },
+            100,
+            0.95,
+            Sticky: false,
+            Latency: TimeSpan.Zero));
+        var resolver = CreateAutoResolver(
+            new FakeComplexityRouter(0.1),
+            content,
+            options => options.AutoRouting.Context.Enabled = true);
+
+        var error = await Assert.ThrowsAsync<ApiException>(() => resolver.ResolveAsync(
+            new AutoRoutingResolutionRequest(
+                [new AutoRoutingHistoryMessage("user", "A long request")],
+                null,
+                false,
+                EstimatedPromptTokens: 10_000,
+                RequestedOutputTokens: 1),
+            CancellationToken.None));
+
+        Assert.Equal("context_length_exceeded", error.Code);
+    }
+
+    [Fact]
     public async Task AutoModelResolver_EscalatesRetriesWithoutScoring()
     {
-        var router = new FakeDifficultyRouter(0.1);
+        var router = new FakeComplexityRouter(0.1);
         var resolver = CreateAutoResolver(router);
 
         var decision = await resolver.ResolveAsync(
@@ -477,7 +801,7 @@ public class CompatibilityTests
                 false),
             CancellationToken.None);
 
-        Assert.Equal(AutoRoutingTier.High, decision.Tier);
+        Assert.Equal(AutoRoutingComplexityTier.High, decision.Tier);
         Assert.Equal("retry-keyword", decision.Reason);
         Assert.Equal(0, router.PredictionCount);
     }
@@ -485,7 +809,7 @@ public class CompatibilityTests
     [Fact]
     public async Task AutoModelResolver_EscalatesTurnDepthAndRemainsSticky()
     {
-        var router = new FakeDifficultyRouter(0.1);
+        var router = new FakeComplexityRouter(0.1);
         var resolver = CreateAutoResolver(router);
         var history = new[]
         {
@@ -508,9 +832,9 @@ public class CompatibilityTests
                 false),
             CancellationToken.None);
 
-        Assert.Equal(AutoRoutingTier.Middle, escalated.Tier);
+        Assert.Equal(AutoRoutingComplexityTier.Middle, escalated.Tier);
         Assert.Equal("turn-limit-middle", escalated.Reason);
-        Assert.Equal(AutoRoutingTier.Middle, sticky.Tier);
+        Assert.Equal(AutoRoutingComplexityTier.Middle, sticky.Tier);
         Assert.Equal("sticky", sticky.Reason);
         Assert.Equal(0, router.PredictionCount);
     }
@@ -522,8 +846,8 @@ public class CompatibilityTests
         {
             AutoRouting = new AutoRoutingOptions
             {
-                Enabled = true,
-                Targets = new AutoRoutingTargetOptions
+                Complexity = new AutoRoutingComplexityOptions { Enabled = true },
+                ComplexityTargets = new AutoRoutingComplexityTargetsOptions
                 {
                     Low = new AutoRoutingTarget { Provider = "custom", Model = "small", ContextWindowTokens = 256_000 },
                     Middle = new AutoRoutingTarget { Provider = "custom", Model = "medium", ContextWindowTokens = 800_000 },
@@ -537,7 +861,7 @@ public class CompatibilityTests
         };
         var resolver = new AutoModelResolver(
             resolverOptions,
-            new FakeDifficultyRouter(0.1),
+            new FakeComplexityRouter(0.1),
             NullLogger<AutoModelResolver>.Instance);
 
         var decision = await resolver.ResolveAsync(
@@ -548,7 +872,7 @@ public class CompatibilityTests
                 EstimatedPromptTokens: 300_000),
             CancellationToken.None);
 
-        Assert.Equal(AutoRoutingTier.Middle, decision.Tier);
+        Assert.Equal(AutoRoutingComplexityTier.Middle, decision.Tier);
         Assert.Equal("medium", decision.Target.Model);
         Assert.Equal("score-context-promotion", decision.Reason);
     }
@@ -560,8 +884,8 @@ public class CompatibilityTests
         {
             AutoRouting = new AutoRoutingOptions
             {
-                Enabled = true,
-                Targets = new AutoRoutingTargetOptions
+                Complexity = new AutoRoutingComplexityOptions { Enabled = true },
+                ComplexityTargets = new AutoRoutingComplexityTargetsOptions
                 {
                     Low = new AutoRoutingTarget { Provider = "custom", Model = "small", ContextWindowTokens = 256_000 },
                     High = new AutoRoutingTarget { Provider = "custom", Model = "large", ContextWindowTokens = 1_000_000 }
@@ -574,7 +898,7 @@ public class CompatibilityTests
         };
         var resolver = new AutoModelResolver(
             resolverOptions,
-            new FakeDifficultyRouter(0.1),
+            new FakeComplexityRouter(0.1),
             NullLogger<AutoModelResolver>.Instance);
 
         var exception = await Assert.ThrowsAsync<ApiException>(() => resolver.ResolveAsync(
@@ -592,7 +916,7 @@ public class CompatibilityTests
     [Fact]
     public async Task AutoModelResolver_FallsBackToMiddleWhenScoringFails()
     {
-        var router = new FakeDifficultyRouter(exception: new InvalidOperationException("model unavailable"));
+        var router = new FakeComplexityRouter(exception: new InvalidOperationException("model unavailable"));
         var resolver = CreateAutoResolver(router);
 
         var decision = await resolver.ResolveAsync(
@@ -602,27 +926,27 @@ public class CompatibilityTests
                 false),
             CancellationToken.None);
 
-        Assert.Equal(AutoRoutingTier.Middle, decision.Tier);
+        Assert.Equal(AutoRoutingComplexityTier.Middle, decision.Tier);
         Assert.Equal("fallback", decision.Reason);
     }
 
     [Fact]
-    public void RouterModelBundleService_RejectsLfsPointersAndChecksumDamage()
+    public void ComplexityRouterModelBundleService_RejectsLfsPointersAndChecksumDamage()
     {
         var directory = Path.Combine(Path.GetTempPath(), $"copilot-proxy-bundle-{Guid.NewGuid():N}");
         Directory.CreateDirectory(directory);
         try
         {
-            WriteTestRouterBundle(directory);
-            Assert.True(RouterModelBundleService.IsCompleteBundle(directory));
+            WriteTestComplexityRouterBundle(directory);
+            Assert.True(ComplexityRouterModelBundleService.IsCompleteBundle(directory));
 
             File.WriteAllText(Path.Combine(directory, "model_quantized.onnx"),
                 "version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 1\n");
-            Assert.False(RouterModelBundleService.IsCompleteBundle(directory));
+            Assert.False(ComplexityRouterModelBundleService.IsCompleteBundle(directory));
 
-            WriteTestRouterBundle(directory);
+            WriteTestComplexityRouterBundle(directory);
             File.AppendAllText(Path.Combine(directory, "tokenizer.json"), "changed");
-            Assert.False(RouterModelBundleService.IsCompleteBundle(directory));
+            Assert.False(ComplexityRouterModelBundleService.IsCompleteBundle(directory));
         }
         finally
         {
@@ -631,25 +955,25 @@ public class CompatibilityTests
     }
 
     [Fact]
-    public void RouterModelBundleService_ResolvesUserCacheWhenExecutableBundleIsMissing()
+    public void ComplexityRouterModelBundleService_ResolvesUserCacheWhenExecutableBundleIsMissing()
     {
         var root = Path.Combine(Path.GetTempPath(), $"copilot-proxy-cache-{Guid.NewGuid():N}");
         var cache = Path.Combine(root, "router");
         Directory.CreateDirectory(cache);
         try
         {
-            WriteTestRouterBundle(cache);
+            WriteTestComplexityRouterBundle(cache);
             var options = new ProxyOptions
             {
                 AutoRouting = new AutoRoutingOptions
                 {
-                    Download = new AutoRoutingDownloadOptions { CacheDirectory = cache }
+                    ComplexityDownload = new AutoRoutingDownloadOptions { CacheDirectory = cache }
                 }
             };
-            var service = new RouterModelBundleService(
+            var service = new ComplexityRouterModelBundleService(
                 new HttpClient(new StubHttpMessageHandler(_ => throw new InvalidOperationException("Download should not be called."))),
                 options,
-                NullLogger<RouterModelBundleService>.Instance);
+                NullLogger<ComplexityRouterModelBundleService>.Instance);
 
             var resolved = service.ResolveExistingBundle(Path.Combine(root, "read-only-executable"));
 
@@ -662,15 +986,50 @@ public class CompatibilityTests
     }
 
     [Fact]
-    public async Task RouterModelBundleService_DownloadsVerifiesAndPromotesReleaseAsset()
+    public void ContentRouterModelBundleService_ResolvesUserCacheWhenExecutableBundleIsMissing()
     {
-        var root = Path.Combine(Path.GetTempPath(), $"copilot-proxy-download-{Guid.NewGuid():N}");
+        var root = Path.Combine(Path.GetTempPath(), $"copilot-proxy-content-cache-{Guid.NewGuid():N}");
+        var cache = Path.Combine(root, "content-router");
+        Directory.CreateDirectory(cache);
+        try
+        {
+            WriteTestContentRouterBundle(cache);
+            var options = new ProxyOptions
+            {
+                AutoRouting = new AutoRoutingOptions
+                {
+                    Content = new AutoRoutingContentOptions
+                    {
+                        Download = new AutoRoutingDownloadOptions { CacheDirectory = cache }
+                    }
+                }
+            };
+            var service = new ContentRouterModelBundleService(
+                new HttpClient(new StubHttpMessageHandler(_ => throw new InvalidOperationException("Download should not be called."))),
+                options,
+                NullLogger<ContentRouterModelBundleService>.Instance);
+
+            var resolved = service.ResolveExistingBundle(Path.Combine(root, "read-only-executable"));
+
+            Assert.Equal(cache, resolved);
+            Assert.True(ContentRouterModelBundleService.IsCompleteBundle(cache));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ContentRouterModelBundleService_DownloadsVerifiesAndPromotesReleaseAsset()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"copilot-proxy-content-download-{Guid.NewGuid():N}");
         var source = Path.Combine(root, "source");
         var cache = Path.Combine(root, "cache");
         Directory.CreateDirectory(source);
         try
         {
-            WriteTestRouterBundle(source);
+            WriteTestContentRouterBundle(source);
             var archivePath = Path.Combine(root, "bundle.zip");
             using (var archive = ZipFile.Open(archivePath, ZipArchiveMode.Create))
             {
@@ -685,7 +1044,70 @@ public class CompatibilityTests
                     ? new HttpResponseMessage(HttpStatusCode.OK)
                     {
                         Content = new StringContent("""
-                        {"tag_name":"v-test","assets":[{"id":42,"name":"CopilotProxy-Router-Model.zip","browser_download_url":"https://github.com/example/router.zip"}]}
+                        {"tag_name":"v-test","assets":[{"id":43,"name":"CopilotProxy-Content-Router-Model.zip","browser_download_url":"https://github.com/example/content-router.zip"}]}
+                        """, Encoding.UTF8, "application/json")
+                    }
+                    : new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(archiveBytes) });
+            var options = new ProxyOptions
+            {
+                AutoRouting = new AutoRoutingOptions
+                {
+                    Content = new AutoRoutingContentOptions
+                    {
+                        Enabled = true,
+                        UpdateModel = true,
+                        Download = new AutoRoutingDownloadOptions
+                        {
+                            CacheDirectory = cache,
+                            Timeout = TimeSpan.FromSeconds(30)
+                        }
+                    }
+                }
+            };
+            var service = new ContentRouterModelBundleService(
+                new HttpClient(handler),
+                options,
+                NullLogger<ContentRouterModelBundleService>.Instance);
+
+            await service.PrepareAsync(CancellationToken.None);
+
+            Assert.True(ContentRouterModelBundleService.IsCompleteBundle(cache));
+            Assert.Equal(Path.Combine(cache, "model_quantized.onnx"), options.AutoRouting.Content.EmbeddingModel.ModelPath);
+            Assert.True(File.Exists(Path.Combine(cache, "release-state.json")));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("CopilotProxy-Complexity-Router-Model.zip")]
+    [InlineData("CopilotProxy-Router-Model.zip")]
+    public async Task ComplexityRouterModelBundleService_DownloadsVerifiesAndPromotesReleaseAsset(string assetName)
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"copilot-proxy-download-{Guid.NewGuid():N}");
+        var source = Path.Combine(root, "source");
+        var cache = Path.Combine(root, "cache");
+        Directory.CreateDirectory(source);
+        try
+        {
+            WriteTestComplexityRouterBundle(source);
+            var archivePath = Path.Combine(root, "bundle.zip");
+            using (var archive = ZipFile.Open(archivePath, ZipArchiveMode.Create))
+            {
+                foreach (var file in Directory.EnumerateFiles(source))
+                {
+                    archive.CreateEntryFromFile(file, Path.GetFileName(file));
+                }
+            }
+            var archiveBytes = await File.ReadAllBytesAsync(archivePath);
+            var handler = new StubHttpMessageHandler(request =>
+                request.RequestUri!.Host == "api.github.com"
+                    ? new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent($$"""
+                        {"tag_name":"v-test","assets":[{"id":42,"name":"{{assetName}}","browser_download_url":"https://github.com/example/router.zip"}]}
                         """, Encoding.UTF8, "application/json")
                     }
                     : new HttpResponseMessage(HttpStatusCode.OK)
@@ -696,24 +1118,24 @@ public class CompatibilityTests
             {
                 AutoRouting = new AutoRoutingOptions
                 {
-                    Enabled = true,
-                    UpdateModel = true,
-                    Download = new AutoRoutingDownloadOptions
+                    Complexity = new AutoRoutingComplexityOptions { Enabled = true },
+                    UpdateComplexityRouterModel = true,
+                    ComplexityDownload = new AutoRoutingDownloadOptions
                     {
                         CacheDirectory = cache,
                         Timeout = TimeSpan.FromSeconds(30)
                     }
                 }
             };
-            var service = new RouterModelBundleService(
+            var service = new ComplexityRouterModelBundleService(
                 new HttpClient(handler),
                 options,
-                NullLogger<RouterModelBundleService>.Instance);
+                NullLogger<ComplexityRouterModelBundleService>.Instance);
 
             await service.PrepareAsync(CancellationToken.None);
 
-            Assert.True(RouterModelBundleService.IsCompleteBundle(cache));
-            Assert.Equal(Path.Combine(cache, "model_quantized.onnx"), options.AutoRouting.RouterModel.ModelPath);
+            Assert.True(ComplexityRouterModelBundleService.IsCompleteBundle(cache));
+            Assert.Equal(Path.Combine(cache, "model_quantized.onnx"), options.AutoRouting.ComplexityRouterModel.ModelPath);
             Assert.True(File.Exists(Path.Combine(cache, "release-state.json")));
         }
         finally
@@ -822,9 +1244,50 @@ public class CompatibilityTests
     }
 
     [Fact]
-    public void BertDifficultyRouter_StableSoftmax_SelectsConfiguredClass()
+    public async Task ContentVectorRouter_RealModel_MatchesKnowledgeBasePrototype()
     {
-        var score = BertDifficultyRouter.StableSoftmax([1000f, 1001f, 999f], 0);
+        using var router = new ContentVectorRouter(
+            new AutoRoutingContentOptions
+            {
+                Enabled = true,
+                Routes =
+                [
+                    new AutoRoutingContentRouteOptions
+                    {
+                        Name = "knowledge-base",
+                        Target = "custom:knowledge-model",
+                        Threshold = 0.45,
+                        Examples =
+                        [
+                            "Search internal company documentation",
+                            "What does our knowledge base say about annual leave?",
+                            "Find the architecture documentation for this product"
+                        ]
+                    }
+                ]
+            },
+            NullLogger<ContentVectorRouter>.Instance);
+
+        var match = await router.MatchAsync(
+            "Look up the company policy about vacations in the internal documentation.",
+            CancellationToken.None);
+        var miss = await router.MatchAsync(
+            "Implement a lock-free ring buffer and explain memory ordering.",
+            CancellationToken.None);
+
+        Assert.True(router.IsAvailable);
+        Assert.NotNull(match);
+        Assert.Equal("knowledge-base", match.RouteName);
+        Assert.Equal("custom", match.Target.Provider);
+        Assert.Equal("knowledge-model", match.Target.Model);
+        Assert.True(match.Similarity >= 0.45);
+        Assert.Null(miss);
+    }
+
+    [Fact]
+    public void ComplexityRouter_StableSoftmax_SelectsConfiguredClass()
+    {
+        var score = ComplexityRouter.StableSoftmax([1000f, 1001f, 999f], 0);
 
         Assert.InRange(score, 0.0, 1.0);
         Assert.True(double.IsFinite(score));
@@ -832,24 +1295,24 @@ public class CompatibilityTests
     }
 
     [Fact]
-    public async Task BertDifficultyRouter_RealModel_RanksComplexPromptHigher()
+    public async Task ComplexityRouter_RealModel_RanksComplexPromptHigher()
     {
-        using var router = new BertDifficultyRouter(
-            new AutoRoutingRouterModelOptions { MaxSequenceLength = 512, IntraOpThreads = 1 },
-            NullLogger<BertDifficultyRouter>.Instance);
+        using var router = new ComplexityRouter(
+            new AutoRoutingComplexityRouterModelOptions { MaxSequenceLength = 512, IntraOpThreads = 1 },
+            NullLogger<ComplexityRouter>.Instance);
 
-        var simple = await router.PredictStrongWinRateAsync(
+        var simple = await router.PredictComplexityAsync(
             "Write a C# regex to validate an email address.",
             CancellationToken.None);
-        var complex = await router.PredictStrongWinRateAsync(
+        var complex = await router.PredictComplexityAsync(
             "Design a lock-free multi-producer ring buffer in C# and analyze memory barrier edge cases.",
             CancellationToken.None);
 
         Assert.True(router.IsAvailable);
         Assert.InRange(simple.StrongWinRate, 0.0, 1.0);
         Assert.InRange(complex.StrongWinRate, 0.0, 1.0);
-        Assert.True(simple.StrongWinRate < new AutoRoutingThresholdOptions().LowToMiddle);
-        Assert.True(complex.StrongWinRate >= new AutoRoutingThresholdOptions().MiddleToHigh);
+        Assert.True(simple.StrongWinRate < new AutoRoutingComplexityThresholdOptions().LowToMiddle);
+        Assert.True(complex.StrongWinRate >= new AutoRoutingComplexityThresholdOptions().MiddleToHigh);
         Assert.True(complex.StrongWinRate > simple.StrongWinRate + 0.05);
         Assert.True(simple.Latency > TimeSpan.Zero);
         Assert.True(complex.Latency > TimeSpan.Zero);
@@ -858,8 +1321,8 @@ public class CompatibilityTests
         {
             AutoRouting = new AutoRoutingOptions
             {
-                Enabled = true,
-                Targets = new AutoRoutingTargetOptions
+                Complexity = new AutoRoutingComplexityOptions { Enabled = true },
+                ComplexityTargets = new AutoRoutingComplexityTargetsOptions
                 {
                     Low = new AutoRoutingTarget { Provider = "custom", Model = "small" },
                     Middle = new AutoRoutingTarget { Provider = "copilot", Model = "middle" },
@@ -879,12 +1342,12 @@ public class CompatibilityTests
             [new AutoRoutingHistoryMessage("user", "Design a lock-free multi-producer ring buffer in C# and analyze memory barrier edge cases.")],
             null,
             false), CancellationToken.None);
-        Assert.Equal(AutoRoutingTier.Low, simpleDecision.Tier);
-        Assert.Equal(AutoRoutingTier.High, complexDecision.Tier);
+        Assert.Equal(AutoRoutingComplexityTier.Low, simpleDecision.Tier);
+        Assert.Equal(AutoRoutingComplexityTier.High, complexDecision.Tier);
     }
 
     [Fact]
-    public async Task AutoRoutingConfiguration_ResolvesPathsRelativeToConfigFile()
+    public async Task AutoRoutingConfiguration_MigratesLegacyPropertiesAndResolvesPathsRelativeToConfigFile()
     {
         var directory = Path.Combine(Path.GetTempPath(), $"copilot-proxy-{Guid.NewGuid():N}");
         Directory.CreateDirectory(directory);
@@ -903,16 +1366,43 @@ public class CompatibilityTests
                 "low": { "provider": "custom", "model": "small" },
                 "high": { "provider": "copilot", "model": "large" }
               },
+              "thresholds": {
+                "lowToMiddle": 0.31,
+                "middleToHigh": 0.47
+              },
+              "download": {
+                "enabled": false,
+                "timeout": "00:00:30"
+              },
+              "updateModel": true,
               "providers": {
                 "custom": { "baseUrl": "http://127.0.0.1:8080/v1" }
+              },
+              "escalation": {
+                "enabled": false,
+                "maxLowTurns": 7,
+                "sticky": false,
+                "conversationTtl": "00:30:00",
+                "maxCachedConversations": 64
               }
             }
             """);
 
             var options = AutoRoutingConfiguration.Load(configPath);
 
-            Assert.Equal(Path.Combine(directory, "Models", "router.onnx"), options.RouterModel.ModelPath);
-            Assert.True(AutoRoutingConfiguration.BuildPolicy(options).IsEnabled);
+            Assert.Equal(Path.Combine(directory, "Models", "router.onnx"), options.ComplexityRouterModel.ModelPath);
+            Assert.False(options.ComplexityEscalation.Enabled);
+            Assert.Equal(7, options.ComplexityEscalation.MaxLowTurns);
+            Assert.False(options.Stickiness.Enabled);
+            Assert.Equal(TimeSpan.FromMinutes(30), options.Stickiness.ConversationTtl);
+            Assert.Equal(64, options.Stickiness.MaxCachedConversations);
+            Assert.Equal(0.31, options.ComplexityThresholds.LowToMiddle);
+            Assert.Equal(0.47, options.ComplexityThresholds.MiddleToHigh);
+            Assert.False(options.ComplexityDownload.Enabled);
+            Assert.Equal(TimeSpan.FromSeconds(30), options.ComplexityDownload.Timeout);
+            Assert.True(options.UpdateComplexityRouterModel);
+            Assert.True(options.ComplexityRoutingEnabled);
+            Assert.True(AutoRoutingConfiguration.BuildPolicy(options).IsComplexityEnabled);
         }
         finally
         {
@@ -2382,13 +2872,35 @@ public class CompatibilityTests
         Assert.Null(ModelRequestNormalizer.NormalizeReasoningEffort("high", new Model { Id = "plain" }));
     }
 
-    private static void WriteTestRouterBundle(string directory)
+    private static void WriteTestContentRouterBundle(string directory)
+    {
+        var files = new Dictionary<string, string>
+        {
+            ["model_quantized.onnx"] = "onnx-test-data",
+            ["vocab.txt"] = "vocab-test-data",
+            ["content-router-metadata.json"] = """
+            {"sourceModel":"sentence-transformers/all-MiniLM-L6-v2","sourceRevision":"test","embeddingDimension":384,"poolingMode":"mean_tokens"}
+            """,
+            ["config.json"] = "{}"
+        };
+        foreach (var (name, content) in files)
+        {
+            File.WriteAllText(Path.Combine(directory, name), content);
+        }
+        File.WriteAllText(
+            Path.Combine(directory, "SHA256SUMS"),
+            string.Join(Environment.NewLine, files.Select(pair =>
+                $"{Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Path.Combine(directory, pair.Key)))).ToLowerInvariant()}  {pair.Key}")) +
+            Environment.NewLine);
+    }
+
+    private static void WriteTestComplexityRouterBundle(string directory)
     {
         var files = new Dictionary<string, string>
         {
             ["model_quantized.onnx"] = "onnx-test-data",
             ["tokenizer.json"] = "tokenizer-test-data",
-            ["router-metadata.json"] = """
+            ["complexity-router-metadata.json"] = """
             {"sourceModel":"routellm/bert_gpt4_augmented","sourceRevision":"test","strongLabelIndex":0,"logitCount":3}
             """,
             ["config.json"] = "{}"
@@ -2428,14 +2940,17 @@ public class CompatibilityTests
         }
     }
 
-    private static AutoModelResolver CreateAutoResolver(FakeDifficultyRouter router)
+    private static AutoModelResolver CreateAutoResolver(
+        FakeComplexityRouter router,
+        FakeContentVectorRouter? contentRouter = null,
+        Action<ProxyOptions>? configure = null)
     {
         var options = new ProxyOptions
         {
             AutoRouting = new AutoRoutingOptions
             {
-                Enabled = true,
-                Targets = new AutoRoutingTargetOptions
+                Complexity = new AutoRoutingComplexityOptions { Enabled = true },
+                ComplexityTargets = new AutoRoutingComplexityTargetsOptions
                 {
                     Low = new AutoRoutingTarget { Provider = "custom", Model = "small" },
                     Middle = new AutoRoutingTarget { Provider = "copilot", Model = "middle" },
@@ -2445,28 +2960,69 @@ public class CompatibilityTests
                 {
                     Custom = new AutoRoutingCustomProviderOptions { BaseUrl = "http://127.0.0.1:8080/v1" }
                 },
-                Thresholds = new AutoRoutingThresholdOptions
+                ComplexityThresholds = new AutoRoutingComplexityThresholdOptions
                 {
                     LowToMiddle = 0.4,
                     MiddleToHigh = 0.65
                 },
-                Escalation = new AutoRoutingEscalationOptions
+                ComplexityEscalation = new AutoRoutingComplexityEscalationOptions
                 {
                     MaxLowTurns = 3,
-                    MaxMiddleTurns = 10,
-                    Sticky = true
+                    MaxMiddleTurns = 10
+                },
+                Stickiness = new AutoRoutingStickinessOptions
+                {
+                    Enabled = true
+                },
+                Content = new AutoRoutingContentOptions
+                {
+                    Enabled = contentRouter != null
                 }
             }
         };
-        return new AutoModelResolver(options, router, NullLogger<AutoModelResolver>.Instance);
+        configure?.Invoke(options);
+        return new AutoModelResolver(
+            options,
+            router,
+            NullLogger<AutoModelResolver>.Instance,
+            contentRouter);
     }
 
-    private sealed class FakeDifficultyRouter : IBertDifficultyRouter
+    private sealed class FakeContentVectorRouter : IContentVectorRouter
+    {
+        private readonly Exception? _exception;
+
+        public FakeContentVectorRouter(ContentRouteMatch? match = null, Exception? exception = null)
+        {
+            Match = match;
+            _exception = exception;
+        }
+
+        public bool IsAvailable => _exception == null;
+        public ContentRouteMatch? Match { get; set; }
+        public string? LastInput { get; private set; }
+
+        public Task<ContentRouteMatch?> MatchAsync(string text, CancellationToken cancellationToken)
+        {
+            LastInput = text;
+            if (_exception != null)
+            {
+                throw _exception;
+            }
+            return Task.FromResult(Match);
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class FakeComplexityRouter : IComplexityRouter
     {
         private readonly double _score;
         private readonly Exception? _exception;
 
-        public FakeDifficultyRouter(double score = 0, Exception? exception = null)
+        public FakeComplexityRouter(double score = 0, Exception? exception = null)
         {
             _score = score;
             _exception = exception;
@@ -2475,14 +3031,14 @@ public class CompatibilityTests
         public bool IsAvailable => _exception == null;
         public int PredictionCount { get; private set; }
 
-        public Task<DifficultyPrediction> PredictStrongWinRateAsync(string prompt, CancellationToken cancellationToken)
+        public Task<ComplexityPrediction> PredictComplexityAsync(string prompt, CancellationToken cancellationToken)
         {
             PredictionCount++;
             if (_exception != null)
             {
                 throw _exception;
             }
-            return Task.FromResult(new DifficultyPrediction(_score, TimeSpan.FromMilliseconds(1)));
+            return Task.FromResult(new ComplexityPrediction(_score, TimeSpan.FromMilliseconds(1)));
         }
 
         public void Dispose()

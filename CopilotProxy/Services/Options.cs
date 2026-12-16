@@ -23,21 +23,69 @@ public sealed class ProxyOptions
 
 public sealed class AutoRoutingOptions
 {
-    public bool Enabled { get; set; }
     public string? ConfigurationPath { get; set; }
     public string VirtualModel { get; set; } = "router";
-    public AutoRoutingTargetOptions Targets { get; set; } = new();
+    public AutoRoutingComplexityTargetsOptions ComplexityTargets { get; set; } = new();
     public AutoRoutingProviderOptions Providers { get; set; } = new();
-    public AutoRoutingRouterModelOptions RouterModel { get; set; } = new();
-    public AutoRoutingThresholdOptions Thresholds { get; set; } = new();
-    public AutoRoutingEscalationOptions Escalation { get; set; } = new();
+    public AutoRoutingComplexityOptions Complexity { get; set; } = new();
+    public AutoRoutingContentOptions Content { get; set; } = new();
+    public AutoRoutingComplexityRouterModelOptions ComplexityRouterModel { get; set; } = new();
+    public AutoRoutingComplexityThresholdOptions ComplexityThresholds { get; set; } = new();
+    public AutoRoutingComplexityEscalationOptions ComplexityEscalation { get; set; } = new();
+    public AutoRoutingStickinessOptions Stickiness { get; set; } = new();
     public AutoRoutingContextOptions Context { get; set; } = new();
-    public AutoRoutingDownloadOptions Download { get; set; } = new();
+    public AutoRoutingDownloadOptions ComplexityDownload { get; set; } = new();
     public string FallbackTier { get; set; } = "middle";
+    public bool UpdateComplexityRouterModel { get; set; }
+
+    public bool ComplexityRoutingEnabled => Complexity.Enabled == true;
+    public bool ContentRoutingEnabled => Content.Enabled;
+    public bool RoutingEnabled => ComplexityRoutingEnabled || ContentRoutingEnabled;
+}
+
+public sealed class AutoRoutingComplexityOptions
+{
+    public bool? Enabled { get; set; }
+}
+
+public sealed class AutoRoutingContentOptions
+{
+    public bool Enabled { get; set; }
+    public AutoRoutingContentEmbeddingModelOptions EmbeddingModel { get; set; } = new();
+    public AutoRoutingContentInputOptions Input { get; set; } = new();
+    public double MinMatchMargin { get; set; } = 0.03;
+    public string NoMatchBehavior { get; set; } = "fallback";
+    public List<AutoRoutingContentRouteOptions> Routes { get; set; } = [];
+    public AutoRoutingDownloadOptions Download { get; set; } = new();
     public bool UpdateModel { get; set; }
 }
 
-public sealed class AutoRoutingTargetOptions
+public sealed class AutoRoutingContentEmbeddingModelOptions
+{
+    public string? ModelPath { get; set; }
+    public string? TokenizerPath { get; set; }
+    public string? MetadataPath { get; set; }
+    public int MaxSequenceLength { get; set; } = 256;
+    public int IntraOpThreads { get; set; } = 1;
+}
+
+public sealed class AutoRoutingContentInputOptions
+{
+    public int RecentUserMessages { get; set; } = 2;
+    public int MaxCharacters { get; set; } = 8000;
+}
+
+public sealed class AutoRoutingContentRouteOptions
+{
+    public string Name { get; set; } = string.Empty;
+    public string Target { get; set; } = string.Empty;
+    public double Threshold { get; set; } = 0.78;
+    public bool Sticky { get; set; }
+    public int? ContextWindowTokens { get; set; }
+    public string[] Examples { get; set; } = [];
+}
+
+public sealed class AutoRoutingComplexityTargetsOptions
 {
     public AutoRoutingTarget? Low { get; set; }
     public AutoRoutingTarget? Middle { get; set; }
@@ -74,7 +122,7 @@ public sealed class AutoRoutingCustomProviderOptions
     public IReadOnlyDictionary<string, string> Headers { get; set; } = new Dictionary<string, string>();
 }
 
-public sealed class AutoRoutingRouterModelOptions
+public sealed class AutoRoutingComplexityRouterModelOptions
 {
     public string? ModelPath { get; set; }
     public string? VocabPath { get; set; }
@@ -83,20 +131,17 @@ public sealed class AutoRoutingRouterModelOptions
     public int IntraOpThreads { get; set; } = 1;
 }
 
-public sealed class AutoRoutingThresholdOptions
+public sealed class AutoRoutingComplexityThresholdOptions
 {
     public double LowToMiddle { get; set; } = 0.35;
     public double MiddleToHigh { get; set; } = 0.40;
 }
 
-public sealed class AutoRoutingEscalationOptions
+public sealed class AutoRoutingComplexityEscalationOptions
 {
     public bool Enabled { get; set; } = true;
     public int MaxLowTurns { get; set; } = 3;
     public int MaxMiddleTurns { get; set; } = 6;
-    public bool Sticky { get; set; } = true;
-    public TimeSpan ConversationTtl { get; set; } = TimeSpan.FromHours(1);
-    public int MaxCachedConversations { get; set; } = 1024;
     public string[] RetryKeywords { get; set; } =
     [
         "still failing",
@@ -106,6 +151,13 @@ public sealed class AutoRoutingEscalationOptions
         "try again",
         "wrong"
     ];
+}
+
+public sealed class AutoRoutingStickinessOptions
+{
+    public bool Enabled { get; set; } = true;
+    public TimeSpan ConversationTtl { get; set; } = TimeSpan.FromHours(1);
+    public int MaxCachedConversations { get; set; } = 1024;
 }
 
 public sealed class AutoRoutingDownloadOptions

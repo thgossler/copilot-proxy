@@ -54,7 +54,7 @@ jobs:
       - name: Test
         run: dotnet test copilot-proxy.sln --no-build --no-restore --configuration Release
 
-  router-model:
+  auto-routing-models:
     needs: validate
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -64,20 +64,41 @@ jobs:
         with:
           lfs: true
 
-      - name: Verify and archive router model
+      - name: Verify and archive auto-routing models
         shell: bash
         run: |
-          (cd Models/Router && sha256sum --check SHA256SUMS)
-          (cd Models/Router && zip -q "$GITHUB_WORKSPACE/CopilotProxy-Router-Model.zip" \
+          (cd Models/ComplexityRouter && sha256sum --check SHA256SUMS)
+          (cd Models/ComplexityRouter && zip -q "$GITHUB_WORKSPACE/CopilotProxy-Complexity-Router-Model.zip" \
             config.json LICENSE model_quantized.onnx sentencepiece.bpe.model \
             special_tokens_map.json tokenizer.json tokenizer_config.json \
-            router-metadata.json SHA256SUMS)
+            complexity-router-metadata.json SHA256SUMS)
 
-      - name: Upload router model artifact
+          legacy_complexity_dir="$(mktemp -d)"
+          cp Models/ComplexityRouter/complexity-router-metadata.json "$legacy_complexity_dir/router-metadata.json"
+          sed 's/  complexity-router-metadata.json$/  router-metadata.json/' \
+            Models/ComplexityRouter/SHA256SUMS > "$legacy_complexity_dir/SHA256SUMS"
+          cp "$GITHUB_WORKSPACE/CopilotProxy-Complexity-Router-Model.zip" \
+            "$GITHUB_WORKSPACE/CopilotProxy-Router-Model.zip"
+          zip -qd "$GITHUB_WORKSPACE/CopilotProxy-Router-Model.zip" \
+            complexity-router-metadata.json SHA256SUMS
+          (cd "$legacy_complexity_dir" && zip -q "$GITHUB_WORKSPACE/CopilotProxy-Router-Model.zip" \
+            router-metadata.json SHA256SUMS)
+          rm -rf "$legacy_complexity_dir"
+
+          (cd Models/ContentRouter && sha256sum --check SHA256SUMS)
+          (cd Models/ContentRouter && zip -q "$GITHUB_WORKSPACE/CopilotProxy-Content-Router-Model.zip" \
+            config.json LICENSE model_quantized.onnx pooling_config.json vocab.txt \
+            special_tokens_map.json tokenizer.json tokenizer_config.json \
+            content-router-metadata.json SHA256SUMS)
+
+      - name: Upload auto-routing model artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: router-model
-          path: CopilotProxy-Router-Model.zip
+          name: auto-routing-models
+          path: |
+            CopilotProxy-Complexity-Router-Model.zip
+            CopilotProxy-Router-Model.zip
+            CopilotProxy-Content-Router-Model.zip
           if-no-files-found: error
 
   publish:
@@ -294,16 +315,16 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [validate, router-model, publish, sign-windows]
+    needs: [validate, auto-routing-models, publish, sign-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      - name: Download router model artifact
+      - name: Download auto-routing model artifacts
         uses: actions/download-artifact@v8
         with:
-          name: router-model
+          name: auto-routing-models
           path: release
 
       - name: Download final Windows artifacts

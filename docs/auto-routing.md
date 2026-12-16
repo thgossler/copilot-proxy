@@ -1,29 +1,32 @@
-# Local Complexity-Based Auto-Routing
+# Local Auto-Routing
 
 ## Status
 
-Implemented. This document describes the shipped configuration, model asset, routing behavior, and validation workflow.
+Implemented. This document describes the shipped configuration, local model assets, semantic and complexity routing behavior, and validation workflow.
 
 ## Goals
 
-When a compatible endpoint receives `model: "router"`, Copilot Proxy should route the request to one of three configured capability tiers using a local, in-process ONNX classifier and deterministic conversation escalation rules.
+When a compatible endpoint receives `model: "router"`, Copilot Proxy selects an exact content route with local ONNX embeddings when one is a clear match. If no content route wins, it can use the existing local RouteLLM complexity classifier, sticky conversation state, and deterministic escalation rules to select one of three configured capability tiers.
 
 The model name `router` is intentionally distinct from the GitHub Copilot SDK model ID `auto`. `auto` remains available as an upstream Copilot model option when the selected provider is Copilot and routes only among cloud models available to that SDK/account. `router` is the proxy-owned virtual model and can additionally route between Copilot cloud models and custom local OpenAI-compatible models.
 
-The feature supports three operating modes:
+Both ONNX components are independently opt-in. The supported activation modes are:
 
-- **Copilot-only routing:** route between low, middle, and high-capability models available through the Microsoft Copilot SDK. This retains normal Copilot authentication and model discovery.
-- **Local-only routing:** route between models exposed by a custom OpenAI-compatible endpoint without requiring a Copilot login or starting the Copilot runtime.
-- **Mixed routing:** route each tier independently to either the Copilot provider or a custom OpenAI-compatible provider, allowing local zero-cost models and paid cloud models in one policy.
+- **No routing:** no `--auto-routing-complexity` and no `--auto-routing-content`; behavior is unchanged.
+- **Complexity-only:** `--auto-routing-complexity` loads RouteLLM and uses tier targets. The previous `--auto-routing` spelling remains as a compatibility alias.
+- **Content-only:** `--auto-routing-content` loads MiniLM and uses exact semantic targets, with the configured `fallbackTier` for misses and failures.
+- **Combined:** both flags are enabled; a confident semantic match wins first, otherwise existing sticky/escalation/complexity behavior continues.
 
-Auto-routing is opt-in. Existing proxy startup, releases, request behavior, and model discovery remain unchanged when it is disabled. If only one routable target is configured, the proxy logs a warning and disables auto-routing rather than failing startup.
+Provider choice is independent of the routing component. Copilot-only, local-only, and mixed target sets all remain supported. Embedding-only local routing requires only the configured custom provider; an inactive tier does not cause unnecessary Copilot startup or credential requirements.
 
 The strong-model win-probability concept and the `routellm/bert_gpt4_augmented` checkpoint come from the RouteLLM project and its paper, *RouteLLM: Learning to Route LLMs with Preference Data*. The checkpoint is Apache-2.0 licensed. Full credits and BibTeX are in [Third-Party Notices](../THIRD_PARTY_NOTICES.md); Copilot Proxy's .NET integration and surrounding policy are independent implementation work.
 
 ## Non-goals
 
-- No prompt content is sent to a remote complexity classifier.
-- No model is downloaded unless auto-routing is enabled and no usable local router model is available.
+- No prompt content is sent to a remote classifier or embedding service. RouteLLM and MiniLM both run locally in process.
+- No model is downloaded unless its corresponding routing component is enabled and no usable local bundle is available.
+- Content routing embeds the latest user message and at most one prior user turn, using configurable character and turn limits.
+- The content model is not a generative model and never sees system prompts, assistant messages, tool declarations, or attachments.
 - No always-on background update service is planned.
 - No conversation history is retained beyond the bounded state needed for optional sticky routing.
 - The router does not execute tools, alter tool declarations, or replay a request with another model after an upstream error.
@@ -48,20 +51,20 @@ Copilot-only routing uses the native Copilot SDK for every tier:
 
 ```text
 dotnet run --project CopilotProxy -- \
-  --auto-routing \
-  --auto-routing-low copilot:gpt-4.1 \
-  --auto-routing-middle copilot:gpt-5-mini \
-  --auto-routing-high copilot:claude-sonnet-4.5
+  --auto-routing-complexity \
+  --auto-routing-complexity-low copilot:gpt-4.1 \
+  --auto-routing-complexity-middle copilot:gpt-5-mini \
+  --auto-routing-complexity-high copilot:claude-sonnet-4.5
 ```
 
 Local-only routing does not start or authenticate the Copilot runtime:
 
 ```text
 dotnet run --project CopilotProxy -- \
-  --auto-routing \
-  --auto-routing-low custom:qwen-small \
-  --auto-routing-middle custom:qwen-medium \
-  --auto-routing-high custom:qwen-large \
+  --auto-routing-complexity \
+  --auto-routing-complexity-low custom:qwen-small \
+  --auto-routing-complexity-middle custom:qwen-medium \
+  --auto-routing-complexity-high custom:qwen-large \
   --custom-provider-base-url http://127.0.0.1:8000/v1 \
   --custom-provider-api-key local
 ```
@@ -70,10 +73,10 @@ Mixed routing selects Copilot or the local provider independently for each tier:
 
 ```text
 dotnet run --project CopilotProxy -- \
-  --auto-routing \
-  --auto-routing-low custom:qwen-coder \
-  --auto-routing-middle copilot:gpt-5-mini \
-  --auto-routing-high copilot:claude-sonnet-4.5 \
+  --auto-routing-complexity \
+  --auto-routing-complexity-low custom:qwen-coder \
+  --auto-routing-complexity-middle copilot:gpt-5-mini \
+  --auto-routing-complexity-high copilot:claude-sonnet-4.5 \
   --custom-provider-base-url http://127.0.0.1:8000/v1
 ```
 
@@ -87,12 +90,12 @@ Point the custom provider at the OpenAI-compatible base URL exposed by your loca
 export COPILOT_PROXY_CUSTOM_API_KEY=local
 
 dotnet run --project CopilotProxy -- \
-  --auto-routing \
-  --auto-routing-low custom:Qwen4-35B-A3B-4bit \
-  --auto-routing-middle copilot:gpt-5-mini \
-  --auto-routing-high copilot:claude-sonnet-4.5 \
+  --auto-routing-complexity \
+  --auto-routing-complexity-low custom:Qwen4-35B-A3B-4bit \
+  --auto-routing-complexity-middle copilot:gpt-5-mini \
+  --auto-routing-complexity-high copilot:claude-sonnet-4.5 \
   --custom-provider-base-url http://127.0.0.1:8080/v1 \
-  --auto-routing-low-context-tokens 262144
+  --auto-routing-complexity-low-context-tokens 262144
 ```
 
 The low tier stays local. Requests escalated to middle or high use GitHub Copilot. If every target uses the same single model, configure it as a regular Custom Provider instead; a `router` policy with only one distinct target is disabled with a warning.
@@ -105,10 +108,10 @@ OpenRouter is another OpenAI-compatible custom provider. Set its API key in the 
 export COPILOT_PROXY_CUSTOM_API_KEY="$OPENROUTER_API_KEY"
 
 dotnet run --project CopilotProxy -- \
-  --auto-routing \
-  --auto-routing-low custom:deepseek/deepseek-v4.1-flash-1214 \
-  --auto-routing-middle copilot:gpt-5-mini \
-  --auto-routing-high copilot:claude-sonnet-4.5 \
+  --auto-routing-complexity \
+  --auto-routing-complexity-low custom:deepseek/deepseek-v4.1-flash-1214 \
+  --auto-routing-complexity-middle copilot:gpt-5-mini \
+  --auto-routing-complexity-high copilot:claude-sonnet-4.5 \
   --custom-provider-base-url https://openrouter.ai/api/v1 \
   --custom-provider-header HTTP-Referer=https://localhost \
   --custom-provider-header X-Title=Copilot-Proxy
@@ -122,13 +125,13 @@ Anthropic-compatible clients can select a router whose three tiers are Copilot S
 
 ```text
 dotnet run --project CopilotProxy -- \
-  --auto-routing \
-  --auto-routing-low copilot:gpt-6-luna \
-  --auto-routing-middle copilot:gpt-6.1-terra \
-  --auto-routing-high copilot:gpt-6.2-sol \
-  --auto-routing-low-context-tokens 262144 \
-  --auto-routing-middle-context-tokens 819200 \
-  --auto-routing-high-context-tokens 1048576
+  --auto-routing-complexity \
+  --auto-routing-complexity-low copilot:gpt-6-luna \
+  --auto-routing-complexity-middle copilot:gpt-6.1-terra \
+  --auto-routing-complexity-high copilot:gpt-6.2-sol \
+  --auto-routing-complexity-low-context-tokens 262144 \
+  --auto-routing-complexity-middle-context-tokens 819200 \
+  --auto-routing-complexity-high-context-tokens 1048576
 ```
 
 Then send an Anthropic Messages request to the proxy's router model:
@@ -149,6 +152,23 @@ curl http://127.0.0.1:31415/v1/messages \
 
 These IDs refer to the GitHub Copilot SDK model catalog. Confirm that the signed-in account exposes `gpt-6-luna`, `gpt-6.1-terra`, and `gpt-6.2-sol` before starting the proxy.
 
+### Content-vector routing
+
+Content routes live in the same `--auto-routing-config` JSON file as the existing complexity policy. `--auto-routing-content` enables their evaluation; it does not add a second routing file or a remote embedding dependency.
+
+Each route contains an exact provider/model target, a route name, at least two example prompts, a route-specific similarity threshold, optional stickiness, and an optional context window. The runtime builds one centroid from the route examples and compares it with an embedding of the latest user message plus one prior user turn. The highest-scoring route wins only when it clears its threshold and exceeds the next route by `minMatchMargin`; close ambiguity falls through.
+
+Decision order is:
+
+1. A confident exact content-route match.
+2. Existing content or tier stickiness.
+3. Retry and turn-limit escalation.
+4. RouteLLM complexity scoring.
+5. The existing `fallbackTier`.
+6. Shared provider and context-window finalization.
+
+For content-only mode, misses and embedding failures go directly to `fallbackTier`. For combined mode, they continue to the existing complexity path. Content routes do not inherit low/middle/high semantics: they are exact targets and are never context-promoted. An exact target that cannot satisfy the context budget returns `context_length_exceeded`.
+
 ## Configuration UX
 
 ### Zero-file CLI mode
@@ -158,32 +178,36 @@ Users can configure a simple policy entirely with CLI arguments. No configuratio
 Supported options are:
 
 ```text
---auto-routing
+--auto-routing-complexity
+--auto-routing-content
 --auto-routing-virtual-model router
---auto-routing-low copilot:<model-id>
---auto-routing-middle copilot:<model-id>
---auto-routing-high copilot:<model-id>
+--auto-routing-complexity-low copilot:<model-id>
+--auto-routing-complexity-middle copilot:<model-id>
+--auto-routing-complexity-high copilot:<model-id>
 --custom-provider-base-url <origin-or-v1-url>
 --custom-provider-api-key <secret>
 --custom-provider-bearer-token <secret>
 --custom-provider-header KEY=VALUE
 --auto-routing-init [path]
---auto-routing-threshold-low-middle <0..1>
---auto-routing-threshold-middle-high <0..1>
+--auto-routing-complexity-threshold-low-middle <0..1>
+--auto-routing-complexity-threshold-middle-high <0..1>
 --auto-routing-fallback middle|high|low
---auto-routing-low-context-tokens <tokens>
---auto-routing-middle-context-tokens <tokens>
---auto-routing-high-context-tokens <tokens>
+--auto-routing-complexity-low-context-tokens <tokens>
+--auto-routing-complexity-middle-context-tokens <tokens>
+--auto-routing-complexity-high-context-tokens <tokens>
 --auto-routing-context-overflow promote|error
 --auto-routing-output-reserve-tokens <tokens>
---auto-routing-model-path <file>
---auto-routing-vocab-path <file>
---auto-routing-metadata-path <file>
+--auto-routing-complexity-model-path <file>
+--auto-routing-complexity-vocab-path <file>
+--auto-routing-complexity-metadata-path <file>
 --auto-routing-config <path>
---update-model
+--update-complexity-router-model
+--update-content-router-model
 ```
 
 Targets use an explicit provider-qualified form such as `copilot:<model-id>` or `custom:<model-id>`. This avoids guessing a provider from arbitrary model-name prefixes.
+
+The earlier generic complexity switches remain supported as compatibility aliases: `--auto-routing`, `--auto-routing-low`, `--auto-routing-middle`, `--auto-routing-high`, the matching `--auto-routing-*-context-tokens` and `--auto-routing-threshold-*` forms, `--auto-routing-model-path`, `--auto-routing-vocab-path`, `--auto-routing-metadata-path`, and `--update-model`. New scripts should use the explicit complexity names listed above.
 
 Auto-routing uses `--custom-provider-base-url`, `--custom-provider-api-key`, `--custom-provider-bearer-token`, and `--custom-provider-header` for the `custom:` provider. With auto-routing enabled, these connection values configure direct custom-target dispatch and are not installed as a process-wide provider configuration on Copilot sessions. `COPILOT_PROXY_CUSTOM_BASE_URL`, `COPILOT_PROXY_CUSTOM_API_KEY`, and `COPILOT_PROXY_CUSTOM_BEARER_TOKEN` provide environment-backed equivalents. Outside auto-routing, the options configure every Copilot SDK session through the Custom Provider.
 
@@ -205,16 +229,50 @@ Example configuration:
 
 ```json
 {
-  "enabled": true,
   "virtualModel": "router",
-  "routerModel": {
-    "modelPath": "~/.copilot-proxy/router/model_quantized.onnx",
-    "vocabPath": "~/.copilot-proxy/router/tokenizer.json",
-    "metadataPath": "~/.copilot-proxy/router/router-metadata.json",
+  "complexity": {
+    "enabled": true
+  },
+  "content": {
+    "enabled": true,
+    "embeddingModel": {
+      "modelPath": "~/.copilot-proxy/content-router/model_quantized.onnx",
+      "tokenizerPath": "~/.copilot-proxy/content-router/vocab.txt",
+      "metadataPath": "~/.copilot-proxy/content-router/content-router-metadata.json",
+      "maxSequenceLength": 256,
+      "intraOpThreads": 1
+    },
+    "input": {
+      "recentUserMessages": 2,
+      "maxCharacters": 8000
+    },
+    "minMatchMargin": 0.03,
+    "routes": [
+      {
+        "name": "knowledge-base",
+        "target": "custom:knowledge-model",
+        "threshold": 0.78,
+        "sticky": false,
+        "contextWindowTokens": 131072,
+        "examples": [
+          "Search the internal knowledge base",
+          "Find company policy and internal documentation"
+        ]
+      }
+    ],
+    "download": {
+      "enabled": true,
+      "timeout": "00:05:00"
+    }
+  },
+  "complexityRouterModel": {
+    "modelPath": "~/.copilot-proxy/complexity-router/model_quantized.onnx",
+    "vocabPath": "~/.copilot-proxy/complexity-router/tokenizer.json",
+    "metadataPath": "~/.copilot-proxy/complexity-router/complexity-router-metadata.json",
     "maxSequenceLength": 512,
     "intraOpThreads": 1
   },
-  "targets": {
+  "complexityTargets": {
     "low": {
       "provider": "custom",
       "model": "qwen-coder",
@@ -237,7 +295,7 @@ Example configuration:
       "apiKeyEnvironment": "COPILOT_PROXY_CUSTOM_API_KEY"
     }
   },
-  "thresholds": {
+  "complexityThresholds": {
     "lowToMiddle": 0.35,
     "middleToHigh": 0.40
   },
@@ -248,11 +306,10 @@ Example configuration:
     "tokenSafetyMarginPercent": 5
   },
   "fallbackTier": "middle",
-  "escalation": {
+  "complexityEscalation": {
     "enabled": true,
     "maxLowTurns": 3,
     "maxMiddleTurns": 6,
-    "sticky": true,
     "retryKeywords": [
       "still failing",
       "same error",
@@ -260,17 +317,22 @@ Example configuration:
       "does not work",
       "try again",
       "wrong"
-    ],
+    ]
+  },
+  "stickiness": {
+    "enabled": true,
     "conversationTtl": "01:00:00",
     "maxCachedConversations": 1024
   },
-  "download": {
+  "complexityDownload": {
     "enabled": true,
     "releaseChannel": "stable",
     "timeout": "00:05:00"
   }
 }
 ```
+
+Generated configuration uses the explicit `complexityTargets`, `complexityThresholds`, `complexityRouterModel`, `complexityDownload`, `updateComplexityRouterModel`, and `complexityEscalation` keys plus the common `stickiness` key. Existing files using `targets`, `thresholds`, `routerModel`, `download`, `updateModel`, `escalation`, or root-level `enabled` are migrated in memory on load, with canonical values taking precedence when both forms are present.
 
 Threshold defaults were calibrated against the quantized model using the representative simple and complex coding prompts. The low-to-middle threshold is `0.35`; the middle-to-high threshold is `0.40`. Model IDs remain entirely user-configurable and are validated against the selected provider at request time.
 
@@ -280,11 +342,13 @@ At startup, target configuration is normalized into `(tier, provider, model)` re
 
 Validation rules:
 
-- A configuration with fewer than two distinct routable targets logs a warning and disables auto-routing.
-- Duplicate target models are allowed across tiers, but must not count as distinct routing choices.
-- An absent low or middle target is omitted from routing. Threshold selection uses the configured tiers that exist.
+- Complexity-only and combined modes require at least two distinct configured tiers when complexity is enabled.
+- Content-only mode requires at least one content route and a resolvable `fallbackTier`; it does not require two tiers.
+- Every content route requires a unique name, an exact `copilot:` or `custom:` target, and at least two non-empty examples.
+- Duplicate target models are allowed across tiers, but must not count as distinct complexity choices.
+- An absent low or middle target is omitted from complexity routing. Threshold selection uses the configured tiers that exist.
 - `fallbackTier` selects a configured middle target by default, otherwise high. It can be explicitly set to any configured tier.
-- If no valid fallback target exists, auto-routing is disabled with a warning.
+- If no valid fallback target exists, content routing is disabled with a warning.
 - A tier's `contextWindowTokens` is a total prompt-plus-output budget. If omitted, the proxy does not enforce a capacity assumption for that target.
 
 ### Context-window handling
@@ -310,11 +374,11 @@ Startup is provider-aware:
 
 This requires separating “construct the host” from “start the Copilot backend.” Existing non-auto-routing behavior continues to start Copilot as it does today.
 
-## Router Model Asset
+## Complexity Router Model Asset
 
 ### Source and export
 
-Add `scripts/export_router_model.py` for repeatable export from:
+Add `scripts/export_complexity_router_model.py` for repeatable export from:
 
 ```text
 routellm/bert_gpt4_augmented
@@ -330,12 +394,12 @@ The script will:
 6. Inspect the ONNX graph and write exact input and output tensor metadata.
 7. Verify the model's three-class `id2label` map and encode RouteLLM's BERT score rule in metadata: `softmax(logits)[0]`. Classes 1 and 2 are the tie/strong-win classes combined by RouteLLM. The C# runtime uses the metadata index rather than guessing from label count.
 8. Compare original and quantized scores for representative fixtures with a maximum allowed absolute delta of 0.03.
-9. Generate `router-metadata.json` containing the source revision, tokenizer settings, model hashes, graph names, dimensions, label mapping, and quantization settings.
+9. Generate `complexity-router-metadata.json` containing the source revision, tokenizer settings, model hashes, graph names, dimensions, label mapping, and quantization settings.
 10. Run a final integrity check over every generated asset.
 
 ### Repository and release storage
 
-The final quantized ONNX model is tracked with Git LFS under `Models/Router/`. Tokenizer/config/metadata files remain ordinary Git files where practical. Add `.gitattributes` rules for the ONNX binary and document `git lfs pull` in development setup.
+The final quantized ONNX model is tracked with Git LFS under `Models/ComplexityRouter/`. Tokenizer/config/metadata files remain ordinary Git files where practical. Add `.gitattributes` rules for the ONNX binary and document `git lfs pull` in development setup.
 
 The pinned revision is `86237e3df400762178ea98379477b8296e66d5e4`. Despite its checkpoint name, it is `XLMRobertaForSequenceClassification`, not a WordPiece BERT model. Its ONNX output has three logits and the tokenizer is SentencePiece/XLM-R. The per-channel INT8 ONNX file is approximately 279 MB; the proposed ~110 MB estimate would imply a materially smaller base model and is not applicable to this checkpoint. The runtime uses `tokenizer.json` through `Microsoft.ML.Tokenizers` for Hugging Face parity.
 
@@ -351,7 +415,7 @@ tokenizer.json
 tokenizer_config.json
 special_tokens_map.json
 config.json
-router-metadata.json
+complexity-router-metadata.json
 SHA256SUMS
 ```
 
@@ -363,10 +427,10 @@ Release CI checks out Git LFS content explicitly, verifies the generated bundle 
 
 When auto-routing is enabled, asset resolution proceeds in this order:
 
-1. Explicit `--auto-routing-model-path`, vocab path, and metadata path.
+1. Explicit `--auto-routing-complexity-model-path`, vocab path, and metadata path.
 2. The directory provided by `--auto-routing-config`, when relative paths are configured there.
-3. `Models/Router/` beside the executable.
-4. `~/.copilot-proxy/router/` on macOS/Linux or `%USERPROFILE%\.copilot-proxy\router\` on Windows.
+3. `Models/ComplexityRouter/` beside the executable.
+4. `~/.copilot-proxy/complexity-router/` on macOS/Linux or `%USERPROFILE%\.copilot-proxy\complexity-router\` on Windows.
 5. If no complete, valid bundle exists and download is enabled, download the matching release bundle into a temporary directory, validate it, and atomically promote it to that per-user cache.
 
 The executable never writes a downloaded model into its own installation directory. This matters on Windows where `Program Files` or a signed self-contained executable directory can be read-only to the service account. It first checks explicit paths, the executable-adjacent source/development bundle, and the per-user cache before contacting GitHub, so a valid cache is not downloaded again when the executable directory is absent or non-writable.
@@ -377,7 +441,7 @@ If the model cannot be loaded and the configured fallback target remains availab
 
 ### Updating
 
-`--update-model` checks the Copilot Proxy GitHub release model manifest for the current supported router version, downloads only when the installed revision/hash differs, verifies all hashes, then atomically replaces the bundle.
+`--update-complexity-router-model` checks the Copilot Proxy GitHub release model manifest for the current supported router version, downloads only when the installed revision/hash differs, verifies all hashes, then atomically replaces the bundle.
 
 Safeguards:
 
@@ -385,19 +449,37 @@ Safeguards:
 - Retain the previously valid bundle until replacement succeeds.
 - Support cancellation during download.
 - Limit redirects to HTTPS and reject redirects to unapproved hosts.
-- Do not update ordinary proxy binaries with `--update-model`.
+- Do not update ordinary proxy binaries with `--update-complexity-router-model`.
 - Emit a non-secret, user-visible summary of “already current,” “updated,” or “update failed; retained previous bundle.”
 - Permit update failure to leave a valid previous bundle in service.
+
+## Content Router Model Asset
+
+The content router uses `sentence-transformers/all-MiniLM-L6-v2`, pinned at revision `1110a243fdf4706b3f48f1d95db1a4f5529b4d41`. The export script is `scripts/export_content_router_model.py`; it exports ONNX, dynamically quantizes the transformer, verifies quantized/original cosine similarity, and writes the checksummed bundle under `Models/ContentRouter/`.
+
+The runtime loads a BERT/WordPiece tokenizer from `vocab.txt`, runs the ONNX model with dynamic input tensor support, performs mean pooling with the attention mask, and L2-normalizes 384-dimensional vectors. Route prototypes are embedded once during lazy initialization. Query-to-prototype cosine similarity is entirely local.
+
+The independent release asset is `CopilotProxy-Content-Router-Model.zip`, approximately 23 MB quantized. It contains the ONNX model, tokenizer/config files, `content-router-metadata.json`, `LICENSE`, and `SHA256SUMS`. Release CI verifies the same checksum manifest that the downloader uses before atomically promoting a cache installation.
+
+Content asset resolution is:
+
+1. Explicit `embeddingModel` model, tokenizer, and metadata paths.
+2. Relative paths resolved against `--auto-routing-config` or the executable base directory.
+3. `Models/ContentRouter/` beside the executable.
+4. `~/.copilot-proxy/content-router/` on macOS/Linux or `%USERPROFILE%\.copilot-proxy\content-router\` on Windows.
+5. Download to the independent per-user cache when enabled and no complete bundle is available.
+
+Use `--update-content-router-model` to check and update this bundle independently. `--update-complexity-router-model` remains the RouteLLM complexity-model update command. A failed update retains a previously valid bundle, and an unavailable or corrupt content bundle falls through to complexity or `fallbackTier` without affecting normal process startup.
 
 ## In-Process ONNX Scorer
 
 Add the latest stable `Microsoft.ML.OnnxRuntime` package compatible with the project's target framework at implementation time. Reuse the existing `Microsoft.ML.Tokenizers` dependency if its stable API continues to satisfy the exporter metadata; upgrade it only when required and preserve the existing model-token counting behavior.
 
-The singleton `BertDifficultyRouter` service implements `IBertDifficultyRouter` and `IDisposable`. The class name remains aligned with RouteLLM's `bert` router identifier; the pinned checkpoint architecture is XLM-R.
+The singleton `ComplexityRouter` service implements `IComplexityRouter` and `IDisposable`. The RouteLLM checkpoint remains identified as the `bert` router in its upstream metadata; its actual pinned architecture is XLM-R.
 
 Initialization:
 
-- Parse and validate `router-metadata.json`.
+- Parse and validate `content-router-metadata.json` for content routing or `complexity-router-metadata.json` for complexity routing.
 - Create one `SentencePieceTokenizer` from the trusted Hugging Face `tokenizer.json`; an explicitly supplied SentencePiece model file is also accepted.
 - Read BOS/EOS IDs from generated metadata and add `<s>` and `</s>` with the XLM-R encoding rule.
 - Create one `InferenceSession` with bounded CPU threading and suitable ONNX optimization settings.
@@ -502,10 +584,13 @@ Before headers or streaming begin, auto-routed responses expose:
 - `X-Proxy-Routed-Tier`
 - `X-Proxy-Routed-Model`
 - `X-Proxy-Route-Reason`
-- `X-Proxy-Difficulty-Score`
+- `X-Proxy-Complexity-Score` (`X-Proxy-Difficulty-Score` is retained as a compatibility alias)
+- `X-Proxy-Content-Route`
+- `X-Proxy-Content-Similarity`
+- `X-Proxy-Content-Latency-Ms` on semantic matches
 - `X-Proxy-Router-Latency-Ms`
 
-The reason is a bounded value such as `score`, `retry-keyword`, `turn-limit`, `sticky`, or `fallback`.
+A semantic decision reports tier `content`. The reason is a bounded value such as `content-vector:<route>`, `score`, `retry-keyword`, `turn-limit`, `sticky`, or `fallback`.
 
 Information-level routing logs include provider, tier, model, score when available, reason, and latency. Prompt text, credentials, complete conversation hashes, and upstream secrets are excluded. CORS exposes the new routing headers.
 
@@ -566,16 +651,33 @@ An opt-in test uses the actual exported model and the exported metadata. It chec
 
 The exact expected tier for real-model prompts remains a calibration assertion, not a brittle prerequisite for ordinary unit test runs.
 
+### Performance benchmark
+
+Run the checked-in real-model benchmark from the repository root:
+
+```bash
+scripts/benchmark-auto-routing.sh --iterations 50 --warmup 10 --cold-runs 3
+```
+
+The benchmark uses the production `AutoModelResolver`, both checked-in ONNX bundles, and a representative policy with a three-tier complexity target and one semantic knowledge-base route. It compares:
+
+- No auto-routing: concrete-model bypass.
+- Complexity-only: a RouteLLM score for every request.
+- Content-only: semantic hits and fallback misses.
+- Both: semantic hits plus content misses that continue into complexity routing.
+
+The generated report is written to `benchmarks/auto-routing-performance-report.md`. It includes median process-local cold initialization, warm mean/p50/p95/max latency, throughput, added delay versus the no-routing baseline, managed allocations, route reasons, and per-request path latency. It excludes HTTP, upstream provider/network, and generation time so the numbers isolate routing overhead. Cold measurements do not flush the operating-system file cache and should be compared on the same machine.
+
 ### Packaging and download tests
 
 - A normal repository checkout without enabled auto-routing has no download side effect.
 - LFS pointer files are rejected as model assets.
 - A corrupt download is deleted and the previous bundle remains active.
 - A checksum mismatch cannot be promoted.
-- Concurrent `--update-model` operations use one installation lock.
+- Concurrent `--update-complexity-router-model` operations use one installation lock.
 - RID-specific single-file publishes start with auto-routing disabled.
 - A published executable can download, verify, and use a router bundle with no Python or .NET SDK installed.
-- `--update-model` is idempotent and reports when no download is needed.
+- `--update-complexity-router-model` is idempotent and reports when no download is needed.
 
 ## Implemented Defaults
 
@@ -587,14 +689,14 @@ The exact expected tier for real-model prompts remains a calibration assertion, 
 - Fallback: configured middle, otherwise high, unless explicitly overridden
 - Retry escalation: directly to high
 - Sticky state: enabled, one-hour TTL, maximum 1,024 entries
-- `--update-model`: checks the current GitHub release bundle, installs only when needed, then starts the server
-- Model artifacts: Git LFS in the repository and a separate `CopilotProxy-Router-Model.zip` release asset
+- `--update-complexity-router-model`: checks the current GitHub release bundle, installs only when needed, then starts the server
+- Model artifacts: Git LFS in the repository and separate `CopilotProxy-Complexity-Router-Model.zip` and `CopilotProxy-Content-Router-Model.zip` release assets
 
 ## Validation
 
 The implementation includes:
 
-- 197 passing contract and integration tests in the full solution suite
+- 213 passing contract and integration tests in the full solution suite
 - Real ONNX Runtime and SentencePiece inference from the checked-in quantized model
 - Simple-email-regex-to-low and lock-free-ring-buffer-to-high calibration assertions
 - All four generation endpoints routed through both Copilot and fake local-provider paths

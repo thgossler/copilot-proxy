@@ -47,33 +47,41 @@ public sealed record AutoRoutingResolutionRequest(
 
 public sealed record AutoRoutingDecision(
     AutoRoutingConfiguredTarget Target,
-    AutoRoutingTier Tier,
+    AutoRoutingComplexityTier? Tier,
     double? StrongWinRate,
     string Reason,
-    TimeSpan RouterLatency);
+    TimeSpan RouterLatency,
+    bool Sticky = true,
+    double? ContentSimilarity = null,
+    string? ContentRoute = null);
 
 public sealed class AutoModelResolver : IAutoModelResolver
 {
     private readonly AutoRoutingOptions _options;
     private readonly AutoRoutingPolicy _policy;
-    private readonly IBertDifficultyRouter _router;
+    private readonly IComplexityRouter _complexityRouter;
+    private readonly IContentVectorRouter? _contentRouter;
     private readonly ILogger<AutoModelResolver> _logger;
     private readonly ConcurrentDictionary<string, StickyEntry> _sticky = new(StringComparer.Ordinal);
 
     public AutoModelResolver(
         ProxyOptions options,
-        IBertDifficultyRouter router,
-        ILogger<AutoModelResolver> logger)
+        IComplexityRouter complexityRouter,
+        ILogger<AutoModelResolver> logger,
+        IContentVectorRouter? contentRouter = null)
     {
         _options = options.AutoRouting;
         _policy = AutoRoutingConfiguration.BuildPolicy(_options);
-        _router = router;
+        _complexityRouter = complexityRouter;
+        _contentRouter = contentRouter;
         _logger = logger;
     }
 
-    public bool IsEnabled => _options.Enabled && _policy.IsEnabled;
+    public bool IsEnabled =>
+        (_options.ComplexityRoutingEnabled && _policy.HasDistinctComplexityTargets) ||
+        (_options.ContentRoutingEnabled && _policy.HasFallbackTarget && _options.Content.Routes.Count > 0);
 
-    public bool UsesCopilot => _policy.UsesCopilot;
+    public bool UsesCopilot => AutoRoutingConfiguration.UsesCopilotProvider(_options);
 
     public string VirtualModel => _policy.VirtualModel;
 
@@ -86,7 +94,7 @@ public sealed class AutoModelResolver : IAutoModelResolver
     {
         if (!IsEnabled)
         {
-            throw new InvalidOperationException("Proxy auto-routing is not enabled with at least two distinct targets.");
+            throw new InvalidOperationException("Proxy auto-routing has no enabled routing component with a usable target.");
         }
 
         var userMessages = request.Messages
@@ -97,41 +105,83 @@ public sealed class AutoModelResolver : IAutoModelResolver
         var stickyKey = NormalizeConversationId(
             request.ConversationId ?? GetMetadataConversationId(request.Metadata));
 
-        if (_options.Escalation.Sticky &&
-            TryGetSticky(stickyKey, conversationKeys, out var stickyTier))
+        if (_options.ContentRoutingEnabled && _contentRouter != null)
         {
-            return Finalize(request, conversationKeys, stickyKey, SelectTarget(stickyTier, "sticky"));
+            ContentRouteMatch? match = null;
+            try
+            {
+                var semanticInput = BuildSemanticInput(userMessages, _options.Content.Input.RecentUserMessages);
+                match = await _contentRouter.MatchAsync(semanticInput, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                _logger.LogWarning(exception, "Content-vector routing failed; continuing with component-aware fallback behavior.");
+            }
+
+            if (match != null)
+            {
+                var provider = ParseProvider(match.Target.Provider);
+                return Finalize(request, conversationKeys, stickyKey, new AutoRoutingDecision(
+                    new AutoRoutingConfiguredTarget(null, provider, match.Target.Model, match.ContextWindowTokens),
+                    null,
+                    null,
+                    $"content-vector:{match.RouteName}",
+                    match.Latency,
+                    match.Sticky,
+                    match.Similarity,
+                    match.RouteName));
+            }
         }
 
-        if (_options.Escalation.Sticky &&
+        if (!_options.ComplexityRoutingEnabled)
+        {
+            return Finalize(request, conversationKeys, stickyKey, SelectTarget(_policy.FallbackTier, "fallback"));
+        }
+
+        if (_options.Stickiness.Enabled &&
+            TryGetSticky(stickyKey, conversationKeys, out var stickyEntry))
+        {
+            return Finalize(request, conversationKeys, stickyKey, new AutoRoutingDecision(
+                stickyEntry.Target,
+                stickyEntry.Tier,
+                null,
+                "sticky",
+                TimeSpan.Zero));
+        }
+
+        if (_options.Stickiness.Enabled &&
             request.Messages.Any(IsHighRouteMarker))
         {
-            return Finalize(request, conversationKeys, stickyKey, SelectTarget(AutoRoutingTier.High, "history-marker"));
+            return Finalize(request, conversationKeys, stickyKey, SelectTarget(AutoRoutingComplexityTier.High, "history-marker"));
         }
 
-        if (_options.Escalation.Enabled && ContainsRetryKeyword(latestUser))
+        if (_options.ComplexityEscalation.Enabled && ContainsRetryKeyword(latestUser))
         {
-            return Finalize(request, conversationKeys, stickyKey, SelectTarget(AutoRoutingTier.High, "retry-keyword"));
+            return Finalize(request, conversationKeys, stickyKey, SelectTarget(AutoRoutingComplexityTier.High, "retry-keyword"));
         }
 
-        if (_options.Escalation.Enabled &&
-            _options.Escalation.MaxMiddleTurns >= 0 &&
-            userMessages.Count > _options.Escalation.MaxMiddleTurns)
+        if (_options.ComplexityEscalation.Enabled &&
+            _options.ComplexityEscalation.MaxMiddleTurns >= 0 &&
+            userMessages.Count > _options.ComplexityEscalation.MaxMiddleTurns)
         {
-            return Finalize(request, conversationKeys, stickyKey, SelectTarget(AutoRoutingTier.High, "turn-limit-high"));
+            return Finalize(request, conversationKeys, stickyKey, SelectTarget(AutoRoutingComplexityTier.High, "turn-limit-high"));
         }
 
-        if (_options.Escalation.Enabled &&
-            _options.Escalation.MaxLowTurns >= 0 &&
-            userMessages.Count > _options.Escalation.MaxLowTurns)
+        if (_options.ComplexityEscalation.Enabled &&
+            _options.ComplexityEscalation.MaxLowTurns >= 0 &&
+            userMessages.Count > _options.ComplexityEscalation.MaxLowTurns)
         {
-            return Finalize(request, conversationKeys, stickyKey, SelectTarget(AutoRoutingTier.Middle, "turn-limit-middle"));
+            return Finalize(request, conversationKeys, stickyKey, SelectTarget(AutoRoutingComplexityTier.Middle, "turn-limit-middle"));
         }
 
-        DifficultyPrediction prediction;
+        ComplexityPrediction prediction;
         try
         {
-            prediction = await _router.PredictStrongWinRateAsync(
+            prediction = await _complexityRouter.PredictComplexityAsync(
                 latestUser,
                 cancellationToken);
         }
@@ -145,9 +195,9 @@ public sealed class AutoModelResolver : IAutoModelResolver
             return Finalize(request, conversationKeys, stickyKey, SelectTarget(_policy.FallbackTier, "fallback"));
         }
 
-        var tier = SelectTier(prediction.StrongWinRate);
+        var tier = SelectComplexityTier(prediction.StrongWinRate);
         return Finalize(request, conversationKeys, stickyKey, new AutoRoutingDecision(
-            RequireTarget(tier),
+            RequireComplexityTarget(tier),
             tier,
             prediction.StrongWinRate,
             "score",
@@ -184,11 +234,11 @@ public sealed class AutoModelResolver : IAutoModelResolver
         return Math.Max(1, total);
     }
 
-    private AutoRoutingDecision SelectTarget(AutoRoutingTier requestedTier, string reason)
+    private AutoRoutingDecision SelectTarget(AutoRoutingComplexityTier requestedTier, string reason)
     {
-        var tier = ResolveAvailableTier(requestedTier);
+        var tier = ResolveAvailableComplexityTier(requestedTier);
         return new AutoRoutingDecision(
-            RequireTarget(tier),
+            RequireComplexityTarget(tier),
             tier,
             null,
             reason,
@@ -241,10 +291,11 @@ public sealed class AutoModelResolver : IAutoModelResolver
             return decision;
         }
 
-        if (string.Equals(_options.Context.OverflowBehavior, "promote", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(_options.Context.OverflowBehavior, "promote", StringComparison.OrdinalIgnoreCase) &&
+            decision.Tier.HasValue)
         {
-            var promoted = _policy.Targets
-                .Where(target => (int)target.Tier > (int)decision.Tier && target.ContextWindowTokens.HasValue)
+            var promoted = _policy.ComplexityTargets
+                .Where(target => target.Tier.HasValue && (int)target.Tier.Value > (int)decision.Tier.Value && target.ContextWindowTokens.HasValue)
                 .OrderBy(target => target.Tier)
                 .FirstOrDefault(target => target.ContextWindowTokens >= requiredTokens);
             if (promoted != null)
@@ -263,7 +314,8 @@ public sealed class AutoModelResolver : IAutoModelResolver
                 };
             }
         }
-        else if (!string.Equals(_options.Context.OverflowBehavior, "error", StringComparison.OrdinalIgnoreCase))
+        else if (!string.Equals(_options.Context.OverflowBehavior, "promote", StringComparison.OrdinalIgnoreCase) &&
+                 !string.Equals(_options.Context.OverflowBehavior, "error", StringComparison.OrdinalIgnoreCase))
         {
             throw new ArgumentException(
                 "Auto-routing context overflow behavior must be 'promote' or 'error'.",
@@ -273,50 +325,50 @@ public sealed class AutoModelResolver : IAutoModelResolver
         throw new ApiException(
             400,
             "context_length_exceeded",
-            $"Estimated request size {requiredTokens} tokens exceeds the configured context capacity for tier '{decision.Tier.ToString().ToLowerInvariant()}' and no larger target is available.",
+            $"Estimated request size {requiredTokens} tokens exceeds the configured context capacity for '{decision.Tier?.ToString().ToLowerInvariant() ?? decision.Target.Model}' and no larger target is available.",
             "invalid_request_error");
     }
 
-    private AutoRoutingTier SelectTier(double strongWinRate)
+    private AutoRoutingComplexityTier SelectComplexityTier(double strongWinRate)
     {
-        if (_policy.FindTarget(AutoRoutingTier.High) != null &&
-            strongWinRate >= _options.Thresholds.MiddleToHigh)
+        if (_policy.FindComplexityTarget(AutoRoutingComplexityTier.High) != null &&
+            strongWinRate >= _options.ComplexityThresholds.MiddleToHigh)
         {
-            return AutoRoutingTier.High;
+            return AutoRoutingComplexityTier.High;
         }
 
-        if (_policy.FindTarget(AutoRoutingTier.Middle) != null &&
-            strongWinRate >= _options.Thresholds.LowToMiddle)
+        if (_policy.FindComplexityTarget(AutoRoutingComplexityTier.Middle) != null &&
+            strongWinRate >= _options.ComplexityThresholds.LowToMiddle)
         {
-            return AutoRoutingTier.Middle;
+            return AutoRoutingComplexityTier.Middle;
         }
 
-        if (_policy.FindTarget(AutoRoutingTier.Low) != null)
+        if (_policy.FindComplexityTarget(AutoRoutingComplexityTier.Low) != null)
         {
-            return AutoRoutingTier.Low;
+            return AutoRoutingComplexityTier.Low;
         }
 
-        return ResolveAvailableTier(AutoRoutingTier.Middle);
+        return ResolveAvailableComplexityTier(AutoRoutingComplexityTier.Middle);
     }
 
-    private AutoRoutingTier ResolveAvailableTier(AutoRoutingTier preferred)
+    private AutoRoutingComplexityTier ResolveAvailableComplexityTier(AutoRoutingComplexityTier preferred)
     {
-        if (_policy.FindTarget(preferred) != null)
+        if (_policy.FindComplexityTarget(preferred) != null)
         {
             return preferred;
         }
 
         var candidates = preferred switch
         {
-            AutoRoutingTier.High => new[] { AutoRoutingTier.Middle, AutoRoutingTier.Low },
-            AutoRoutingTier.Middle => new[] { AutoRoutingTier.High, AutoRoutingTier.Low },
-            _ => new[] { AutoRoutingTier.Middle, AutoRoutingTier.High }
+            AutoRoutingComplexityTier.High => new[] { AutoRoutingComplexityTier.Middle, AutoRoutingComplexityTier.Low },
+            AutoRoutingComplexityTier.Middle => new[] { AutoRoutingComplexityTier.High, AutoRoutingComplexityTier.Low },
+            _ => new[] { AutoRoutingComplexityTier.Middle, AutoRoutingComplexityTier.High }
         };
-        return candidates.First(tier => _policy.FindTarget(tier) != null);
+        return candidates.First(tier => _policy.FindComplexityTarget(tier) != null);
     }
 
-    private AutoRoutingConfiguredTarget RequireTarget(AutoRoutingTier tier) =>
-        _policy.FindTarget(tier)
+    private AutoRoutingConfiguredTarget RequireComplexityTarget(AutoRoutingComplexityTier tier) =>
+        _policy.FindComplexityTarget(tier)
         ?? throw new InvalidOperationException($"Auto-routing tier '{tier}' is not configured.");
 
     private AutoRoutingDecision Remember(
@@ -325,21 +377,22 @@ public sealed class AutoModelResolver : IAutoModelResolver
         string? explicitConversationId,
         AutoRoutingDecision decision)
     {
-        if (!_options.Escalation.Sticky || decision.Tier == AutoRoutingTier.Low)
+        if (!_options.Stickiness.Enabled || !decision.Sticky || decision.Tier == AutoRoutingComplexityTier.Low)
         {
             return decision;
         }
 
-        var expires = DateTimeOffset.UtcNow.Add(_options.Escalation.ConversationTtl);
+        var expires = DateTimeOffset.UtcNow.Add(_options.Stickiness.ConversationTtl);
+        var entry = new StickyEntry(decision.Target, decision.Tier, expires);
         if (explicitConversationId != null)
         {
-            _sticky[$"id:{explicitConversationId}"] = new StickyEntry(decision.Tier, expires);
+            _sticky[$"id:{explicitConversationId}"] = entry;
         }
 
         var fullKey = conversationKeys.LastOrDefault();
         if (!string.IsNullOrWhiteSpace(fullKey))
         {
-            _sticky[$"history:{fullKey}"] = new StickyEntry(decision.Tier, expires);
+            _sticky[$"history:{fullKey}"] = entry;
         }
         TrimStickyCache();
         return decision;
@@ -348,40 +401,40 @@ public sealed class AutoModelResolver : IAutoModelResolver
     private bool TryGetSticky(
         string? explicitConversationId,
         IReadOnlyList<string> conversationKeys,
-        out AutoRoutingTier tier)
+        out StickyEntry entry)
     {
         var now = DateTimeOffset.UtcNow;
-        if (explicitConversationId != null && TryGetSticky($"id:{explicitConversationId}", now, out tier))
+        if (explicitConversationId != null && TryGetSticky($"id:{explicitConversationId}", now, out entry))
         {
             return true;
         }
 
         for (var index = conversationKeys.Count - 1; index >= 0; index--)
         {
-            if (TryGetSticky($"history:{conversationKeys[index]}", now, out tier))
+            if (TryGetSticky($"history:{conversationKeys[index]}", now, out entry))
             {
                 return true;
             }
         }
 
-        tier = default;
+        entry = default!;
         return false;
     }
 
-    private bool TryGetSticky(string key, DateTimeOffset now, out AutoRoutingTier tier)
+    private bool TryGetSticky(string key, DateTimeOffset now, out StickyEntry entry)
     {
-        if (_sticky.TryGetValue(key, out var entry))
+        if (_sticky.TryGetValue(key, out var stored))
         {
-            if (entry.Expires > now)
+            if (stored.Expires > now)
             {
-                tier = entry.Tier;
+                entry = stored;
                 return true;
             }
 
             _sticky.TryRemove(key, out _);
         }
 
-        tier = default;
+        entry = default!;
         return false;
     }
 
@@ -396,7 +449,7 @@ public sealed class AutoModelResolver : IAutoModelResolver
             }
         }
 
-        while (_sticky.Count > _options.Escalation.MaxCachedConversations)
+        while (_sticky.Count > _options.Stickiness.MaxCachedConversations)
         {
             var oldest = _sticky.OrderBy(pair => pair.Value.Expires).FirstOrDefault();
             if (string.IsNullOrEmpty(oldest.Key) || !_sticky.TryRemove(oldest.Key, out _))
@@ -408,10 +461,24 @@ public sealed class AutoModelResolver : IAutoModelResolver
 
     private bool ContainsRetryKeyword(string prompt)
     {
-        return _options.Escalation.RetryKeywords.Any(keyword =>
+        return _options.ComplexityEscalation.RetryKeywords.Any(keyword =>
             !string.IsNullOrWhiteSpace(keyword) &&
             prompt.Contains(keyword, StringComparison.OrdinalIgnoreCase));
     }
+
+    private static string BuildSemanticInput(IReadOnlyList<AutoRoutingHistoryMessage> messages, int userTurnCount)
+    {
+        var count = Math.Max(1, userTurnCount);
+        return string.Join("\n", messages.TakeLast(count).Select(message => message.Content));
+    }
+
+    private static AutoRoutingProvider ParseProvider(string provider) =>
+        provider.Trim().ToLowerInvariant() switch
+        {
+            "copilot" => AutoRoutingProvider.Copilot,
+            "custom" => AutoRoutingProvider.Custom,
+            _ => throw new ArgumentException($"Auto-routing provider '{provider}' is invalid.", nameof(provider))
+        };
 
     private static bool IsHighRouteMarker(AutoRoutingHistoryMessage message)
     {
@@ -459,5 +526,8 @@ public sealed class AutoModelResolver : IAutoModelResolver
         return trimmed.Length <= 256 ? trimmed : trimmed[..256];
     }
 
-    private sealed record StickyEntry(AutoRoutingTier Tier, DateTimeOffset Expires);
+    private sealed record StickyEntry(
+        AutoRoutingConfiguredTarget Target,
+        AutoRoutingComplexityTier? Tier,
+        DateTimeOffset Expires);
 }

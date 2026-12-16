@@ -32,9 +32,16 @@
              CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
-  <ItemGroup Condition="Exists('../Models/Router/model_quantized.onnx')">
-    <Content Include="../Models/Router/**"
-             Link="Models/Router/%(RecursiveDir)%(Filename)%(Extension)"
+  <ItemGroup Condition="Exists('../Models/ComplexityRouter/model_quantized.onnx')">
+    <Content Include="../Models/ComplexityRouter/**"
+             Link="Models/ComplexityRouter/%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="Never" />
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('../Models/ContentRouter/model_quantized.onnx')">
+    <Content Include="../Models/ContentRouter/**"
+             Link="Models/ContentRouter/%(RecursiveDir)%(Filename)%(Extension)"
              CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="Never" />
   </ItemGroup>

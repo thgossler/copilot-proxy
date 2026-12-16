@@ -4,6 +4,7 @@
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace CopilotProxy.Services;
 
@@ -13,7 +14,7 @@ public enum AutoRoutingProvider
     Custom
 }
 
-public enum AutoRoutingTier
+public enum AutoRoutingComplexityTier
 {
     Low,
     Middle,
@@ -21,26 +22,30 @@ public enum AutoRoutingTier
 }
 
 public sealed record AutoRoutingConfiguredTarget(
-    AutoRoutingTier Tier,
+    AutoRoutingComplexityTier? Tier,
     AutoRoutingProvider Provider,
     string Model,
     int? ContextWindowTokens);
 
 public sealed record AutoRoutingPolicy(
     string VirtualModel,
-    IReadOnlyList<AutoRoutingConfiguredTarget> Targets,
-    AutoRoutingTier FallbackTier)
+    IReadOnlyList<AutoRoutingConfiguredTarget> ComplexityTargets,
+    AutoRoutingComplexityTier FallbackTier)
 {
-    public bool IsEnabled => Targets.Select(target => $"{target.Provider}:{target.Model}")
+    public bool HasDistinctComplexityTargets => ComplexityTargets.Select(target => $"{target.Provider}:{target.Model}")
         .Distinct(StringComparer.OrdinalIgnoreCase)
         .Count() > 1;
 
-    public bool UsesCopilot => Targets.Any(target => target.Provider == AutoRoutingProvider.Copilot);
+    public bool IsComplexityEnabled => HasDistinctComplexityTargets;
 
-    public bool UsesCustom => Targets.Any(target => target.Provider == AutoRoutingProvider.Custom);
+    public bool HasFallbackTarget => ComplexityTargets.Any(target => target.Tier == FallbackTier);
 
-    public AutoRoutingConfiguredTarget? FindTarget(AutoRoutingTier tier) =>
-        Targets.FirstOrDefault(target => target.Tier == tier);
+    public bool UsesComplexityCopilot => ComplexityTargets.Any(target => target.Provider == AutoRoutingProvider.Copilot);
+
+    public bool UsesComplexityCustom => ComplexityTargets.Any(target => target.Provider == AutoRoutingProvider.Custom);
+
+    public AutoRoutingConfiguredTarget? FindComplexityTarget(AutoRoutingComplexityTier tier) =>
+        ComplexityTargets.FirstOrDefault(target => target.Tier == tier);
 }
 
 public static class AutoRoutingConfiguration
@@ -69,7 +74,16 @@ public static class AutoRoutingConfiguration
             }
 
             using var stream = File.OpenRead(fullPath);
-            options = JsonSerializer.Deserialize<AutoRoutingOptions>(stream, JsonOptions)
+            var jsonRoot = JsonNode.Parse(
+                stream,
+                documentOptions: new JsonDocumentOptions
+                {
+                    CommentHandling = JsonCommentHandling.Skip,
+                    AllowTrailingCommas = true
+                }) as JsonObject
+                ?? throw new ArgumentException($"Auto-routing configuration file '{fullPath}' must contain a JSON object.", nameof(configurationPath));
+            MigrateLegacyComplexityProperties(jsonRoot);
+            options = jsonRoot.Deserialize<AutoRoutingOptions>(JsonOptions)
                 ?? throw new ArgumentException($"Auto-routing configuration file '{fullPath}' is empty.", nameof(configurationPath));
             options.ConfigurationPath = fullPath;
             ResolveRelativePaths(options, Path.GetDirectoryName(fullPath) ?? AppContext.BaseDirectory);
@@ -94,18 +108,18 @@ public static class AutoRoutingConfiguration
         }
 
         var targets = new List<AutoRoutingConfiguredTarget>(3);
-        AddTarget(targets, AutoRoutingTier.Low, options.Targets.Low);
-        AddTarget(targets, AutoRoutingTier.Middle, options.Targets.Middle);
-        AddTarget(targets, AutoRoutingTier.High, options.Targets.High);
+        AddTarget(targets, AutoRoutingComplexityTier.Low, options.ComplexityTargets.Low);
+        AddTarget(targets, AutoRoutingComplexityTier.Middle, options.ComplexityTargets.Middle);
+        AddTarget(targets, AutoRoutingComplexityTier.High, options.ComplexityTargets.High);
 
         var fallbackTier = ParseTier(options.FallbackTier, nameof(options.FallbackTier));
         var fallback = targets.FirstOrDefault(target => target.Tier == fallbackTier);
         if (fallback == null)
         {
-            fallbackTier = targets.FirstOrDefault(target => target.Tier == AutoRoutingTier.Middle)?.Tier
-                ?? targets.FirstOrDefault(target => target.Tier == AutoRoutingTier.High)?.Tier
+            fallbackTier = targets.FirstOrDefault(target => target.Tier == AutoRoutingComplexityTier.Middle)?.Tier
+                ?? targets.FirstOrDefault(target => target.Tier == AutoRoutingComplexityTier.High)?.Tier
                 ?? targets.FirstOrDefault()?.Tier
-                ?? AutoRoutingTier.Middle;
+                ?? AutoRoutingComplexityTier.Middle;
         }
 
         return new AutoRoutingPolicy(virtualModel, targets, fallbackTier);
@@ -133,13 +147,50 @@ public static class AutoRoutingConfiguration
         return new AutoRoutingTarget { Provider = provider, Model = model };
     }
 
-    public static AutoRoutingTier ParseTier(string value, string parameterName)
+    public static bool UsesCopilotProvider(AutoRoutingOptions options)
+    {
+        var policy = BuildPolicy(options);
+        return options.ComplexityRoutingEnabled && policy.UsesComplexityCopilot ||
+            options.ContentRoutingEnabled &&
+            (policy.FindComplexityTarget(policy.FallbackTier)?.Provider == AutoRoutingProvider.Copilot ||
+             options.Content.Routes.Any(route => RouteUsesProvider(route, "copilot")));
+    }
+
+    public static bool UsesCustomProvider(AutoRoutingOptions options)
+    {
+        var policy = BuildPolicy(options);
+        return options.ComplexityRoutingEnabled && policy.UsesComplexityCustom ||
+            options.ContentRoutingEnabled &&
+            (policy.FindComplexityTarget(policy.FallbackTier)?.Provider == AutoRoutingProvider.Custom ||
+             options.Content.Routes.Any(route => RouteUsesProvider(route, "custom")));
+    }
+
+    public static bool HasUsableConfiguration(AutoRoutingOptions options)
+    {
+        var policy = BuildPolicy(options);
+        return options.ComplexityRoutingEnabled && policy.HasDistinctComplexityTargets ||
+            options.ContentRoutingEnabled && policy.HasFallbackTarget && options.Content.Routes.Count > 0;
+    }
+
+    private static bool RouteUsesProvider(AutoRoutingContentRouteOptions route, string provider)
+    {
+        try
+        {
+            return string.Equals(ParseTarget(route.Target, nameof(route)).Provider, provider, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static AutoRoutingComplexityTier ParseTier(string value, string parameterName)
     {
         return value.Trim().ToLowerInvariant() switch
         {
-            "low" => AutoRoutingTier.Low,
-            "middle" => AutoRoutingTier.Middle,
-            "high" => AutoRoutingTier.High,
+            "low" => AutoRoutingComplexityTier.Low,
+            "middle" => AutoRoutingComplexityTier.Middle,
+            "high" => AutoRoutingComplexityTier.High,
             _ => throw new ArgumentException("Auto-routing tier must be low, middle, or high.", parameterName)
         };
     }
@@ -147,35 +198,35 @@ public static class AutoRoutingConfiguration
     public static void Validate(AutoRoutingOptions options)
     {
         var policy = BuildPolicy(options);
-        if (options.Thresholds.LowToMiddle < 0 || options.Thresholds.LowToMiddle > 1 ||
-            options.Thresholds.MiddleToHigh < 0 || options.Thresholds.MiddleToHigh > 1)
+        if (options.ComplexityThresholds.LowToMiddle < 0 || options.ComplexityThresholds.LowToMiddle > 1 ||
+            options.ComplexityThresholds.MiddleToHigh < 0 || options.ComplexityThresholds.MiddleToHigh > 1)
         {
             throw new ArgumentException("Auto-routing thresholds must be between zero and one.", nameof(options));
         }
 
-        if (options.Thresholds.LowToMiddle > options.Thresholds.MiddleToHigh)
+        if (options.ComplexityThresholds.LowToMiddle > options.ComplexityThresholds.MiddleToHigh)
         {
             throw new ArgumentException(
                 "The low-to-middle auto-routing threshold cannot exceed the middle-to-high threshold.",
                 nameof(options));
         }
 
-        if (options.RouterModel.MaxSequenceLength < 2)
+        if (options.ComplexityRouterModel.MaxSequenceLength < 2)
         {
             throw new ArgumentException("Auto-routing MaxSequenceLength must be at least two.", nameof(options));
         }
 
-        if (options.RouterModel.IntraOpThreads < 1)
+        if (options.ComplexityRouterModel.IntraOpThreads < 1)
         {
             throw new ArgumentException("Auto-routing IntraOpThreads must be positive.", nameof(options));
         }
 
-        if (options.Escalation.MaxLowTurns < 0 || options.Escalation.MaxMiddleTurns < 0)
+        if (options.ComplexityEscalation.MaxLowTurns < 0 || options.ComplexityEscalation.MaxMiddleTurns < 0)
         {
             throw new ArgumentException("Auto-routing escalation turn limits cannot be negative.", nameof(options));
         }
 
-        if (options.Escalation.ConversationTtl <= TimeSpan.Zero || options.Escalation.MaxCachedConversations <= 0)
+        if (options.Stickiness.ConversationTtl <= TimeSpan.Zero || options.Stickiness.MaxCachedConversations <= 0)
         {
             throw new ArgumentException("Auto-routing sticky-session limits must be positive.", nameof(options));
         }
@@ -194,9 +245,14 @@ public static class AutoRoutingConfiguration
             throw new ArgumentException("Auto-routing context overflow behavior must be 'promote' or 'error'.", nameof(options));
         }
 
-        if (policy.IsEnabled && policy.UsesCustom && string.IsNullOrWhiteSpace(options.Providers.Custom.BaseUrl))
+        if (options.RoutingEnabled && UsesCustomProvider(options) && string.IsNullOrWhiteSpace(options.Providers.Custom.BaseUrl))
         {
             throw new ArgumentException("Custom auto-routing targets require --custom-provider-base-url or a configured Custom Provider base URL.", nameof(options));
+        }
+
+        if (options.Content.Enabled)
+        {
+            ValidateContentRouting(options, policy);
         }
     }
 
@@ -225,9 +281,172 @@ public static class AutoRoutingConfiguration
         Console.Error.WriteLine($"Created auto-routing configuration at '{fullPath}'.");
     }
 
+    private static void ValidateContentRouting(AutoRoutingOptions options, AutoRoutingPolicy policy)
+    {
+        if (!policy.HasFallbackTarget)
+        {
+            throw new ArgumentException("Content routing requires FallbackTier to resolve to a configured target.", nameof(options));
+        }
+        if (options.Content.EmbeddingModel.MaxSequenceLength < 2)
+        {
+            throw new ArgumentException("Content router MaxSequenceLength must be at least two.", nameof(options));
+        }
+        if (options.Content.EmbeddingModel.IntraOpThreads < 1)
+        {
+            throw new ArgumentException("Content router IntraOpThreads must be positive.", nameof(options));
+        }
+        if (options.Content.Input.RecentUserMessages < 1 || options.Content.Input.MaxCharacters < 1)
+        {
+            throw new ArgumentException("Content router input limits must be positive.", nameof(options));
+        }
+        if (options.Content.MinMatchMargin < 0)
+        {
+            throw new ArgumentException("Content router minimum match margin cannot be negative.", nameof(options));
+        }
+        if (!string.Equals(options.Content.NoMatchBehavior, "fallback", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("Content router no-match behavior must be 'fallback'.", nameof(options));
+        }
+        if (options.Content.Routes.Count == 0)
+        {
+            throw new ArgumentException("Enabled content routing requires at least one semantic route.", nameof(options));
+        }
+
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var route in options.Content.Routes)
+        {
+            if (string.IsNullOrWhiteSpace(route.Name) || !names.Add(route.Name.Trim()))
+            {
+                throw new ArgumentException("Content route names must be non-empty and unique.", nameof(options));
+            }
+            _ = ParseTarget(route.Target, $"content route '{route.Name}'");
+            if (route.ContextWindowTokens is <= 0)
+            {
+                throw new ArgumentException($"Content route '{route.Name}' context window must be positive.", nameof(options));
+            }
+            if (route.Threshold < -1 || route.Threshold > 1)
+            {
+                throw new ArgumentException($"Content route '{route.Name}' threshold must be between -1 and 1.", nameof(options));
+            }
+            if (route.Examples.Length < 2 || route.Examples.Any(string.IsNullOrWhiteSpace))
+            {
+                throw new ArgumentException($"Content route '{route.Name}' requires at least two non-empty examples.", nameof(options));
+            }
+            var examples = route.Examples.Select(example => example.Trim());
+            if (examples.Distinct(StringComparer.OrdinalIgnoreCase).Count() != route.Examples.Length)
+            {
+                throw new ArgumentException($"Content route '{route.Name}' examples must be unique.", nameof(options));
+            }
+        }
+    }
+
+    private static void MigrateLegacyComplexityProperties(JsonObject root)
+    {
+        MoveLegacyProperty(root, "routerModel", "complexityRouterModel");
+        MoveLegacyProperty(root, "targets", "complexityTargets");
+        MoveLegacyProperty(root, "thresholds", "complexityThresholds");
+        MoveLegacyProperty(root, "download", "complexityDownload");
+        MoveLegacyProperty(root, "updateModel", "updateComplexityRouterModel");
+        MigrateLegacyEscalationProperties(root);
+
+        if (TryTakeProperty(root, "enabled", out var legacyEnabled))
+        {
+            if (!TryFindProperty(root, "complexity", out var complexityName, out var complexityNode) ||
+                complexityNode is not JsonObject complexity)
+            {
+                complexityName = "complexity";
+                complexity = [];
+                root[complexityName] = complexity;
+            }
+            if (!TryFindProperty(complexity, "enabled", out _, out _))
+            {
+                complexity["enabled"] = legacyEnabled;
+            }
+        }
+    }
+
+    private static void MigrateLegacyEscalationProperties(JsonObject root)
+    {
+        if (!TryTakeProperty(root, "escalation", out var legacyNode) || legacyNode is not JsonObject legacy)
+        {
+            return;
+        }
+
+        if (!TryFindProperty(root, "complexityEscalation", out _, out _))
+        {
+            JsonObject complexityEscalation = [];
+            CopyProperty(legacy, "enabled", complexityEscalation, "enabled");
+            CopyProperty(legacy, "maxLowTurns", complexityEscalation, "maxLowTurns");
+            CopyProperty(legacy, "maxMiddleTurns", complexityEscalation, "maxMiddleTurns");
+            CopyProperty(legacy, "retryKeywords", complexityEscalation, "retryKeywords");
+            root["complexityEscalation"] = complexityEscalation;
+        }
+
+        if (!TryFindProperty(root, "stickiness", out _, out _))
+        {
+            JsonObject stickiness = [];
+            CopyProperty(legacy, "sticky", stickiness, "enabled");
+            CopyProperty(legacy, "conversationTtl", stickiness, "conversationTtl");
+            CopyProperty(legacy, "maxCachedConversations", stickiness, "maxCachedConversations");
+            root["stickiness"] = stickiness;
+        }
+    }
+
+    private static void CopyProperty(
+        JsonObject source,
+        string sourceName,
+        JsonObject destination,
+        string destinationName)
+    {
+        if (TryFindProperty(source, sourceName, out _, out var value))
+        {
+            destination[destinationName] = value?.DeepClone();
+        }
+    }
+
+    private static void MoveLegacyProperty(JsonObject root, string legacyName, string canonicalName)
+    {
+        if (!TryTakeProperty(root, legacyName, out var value) ||
+            TryFindProperty(root, canonicalName, out _, out _))
+        {
+            return;
+        }
+        root[canonicalName] = value;
+    }
+
+    private static bool TryTakeProperty(JsonObject node, string propertyName, out JsonNode? value)
+    {
+        if (!TryFindProperty(node, propertyName, out var actualName, out value))
+        {
+            return false;
+        }
+        node.Remove(actualName);
+        return true;
+    }
+
+    private static bool TryFindProperty(
+        JsonObject node,
+        string propertyName,
+        out string actualName,
+        out JsonNode? value)
+    {
+        foreach (var property in node)
+        {
+            if (string.Equals(property.Key, propertyName, StringComparison.OrdinalIgnoreCase))
+            {
+                actualName = property.Key;
+                value = property.Value;
+                return true;
+            }
+        }
+        actualName = string.Empty;
+        value = null;
+        return false;
+    }
+
     private static void AddTarget(
         List<AutoRoutingConfiguredTarget> targets,
-        AutoRoutingTier tier,
+        AutoRoutingComplexityTier tier,
         AutoRoutingTarget? target)
     {
         if (target == null || string.IsNullOrWhiteSpace(target.Model) || string.IsNullOrWhiteSpace(target.Provider))
@@ -250,9 +469,12 @@ public static class AutoRoutingConfiguration
 
     private static void ResolveRelativePaths(AutoRoutingOptions options, string baseDirectory)
     {
-        options.RouterModel.ModelPath = ResolvePath(options.RouterModel.ModelPath, baseDirectory);
-        options.RouterModel.VocabPath = ResolvePath(options.RouterModel.VocabPath, baseDirectory);
-        options.RouterModel.MetadataPath = ResolvePath(options.RouterModel.MetadataPath, baseDirectory);
+        options.ComplexityRouterModel.ModelPath = ResolvePath(options.ComplexityRouterModel.ModelPath, baseDirectory);
+        options.ComplexityRouterModel.VocabPath = ResolvePath(options.ComplexityRouterModel.VocabPath, baseDirectory);
+        options.ComplexityRouterModel.MetadataPath = ResolvePath(options.ComplexityRouterModel.MetadataPath, baseDirectory);
+        options.Content.EmbeddingModel.ModelPath = ResolvePath(options.Content.EmbeddingModel.ModelPath, baseDirectory);
+        options.Content.EmbeddingModel.TokenizerPath = ResolvePath(options.Content.EmbeddingModel.TokenizerPath, baseDirectory);
+        options.Content.EmbeddingModel.MetadataPath = ResolvePath(options.Content.EmbeddingModel.MetadataPath, baseDirectory);
     }
 
     private static string? ResolvePath(string? path, string baseDirectory)

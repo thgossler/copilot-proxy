@@ -26,6 +26,16 @@ The conceptual basis for estimating a prompt's strong-model win probability and 
 
 The RouteLLM README and paper are the authoritative sources for the original training framework and router evaluation. Copilot Proxy does not claim affiliation with or endorsement by the RouteLLM or LMSYS projects.
 
+## Sentence Transformers all-MiniLM-L6-v2
+
+Copilot Proxy's optional content-vector router uses the `sentence-transformers/all-MiniLM-L6-v2` embedding checkpoint:
+
+- Project: https://www.sbert.net/
+- Model: https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2
+- License: Apache-2.0
+
+The local model bundle includes the model's Apache-2.0 license. The checkpoint and WordPiece vocabulary are third-party assets. Copilot Proxy's ONNX export, quantization, mean-pooling implementation, route-example centroids, ambiguity thresholding, and exact-target dispatch are independent integration work in this repository.
+
 ## Open Neural Components
 
 The optional router bundle is produced from third-party model and tokenizer files using Microsoft ONNX Runtime and Microsoft ML Tokenizers. Their package licenses apply in addition to this project's MIT license and are available in the corresponding NuGet distributions.

@@ -1,1 +1,2 @@
-Models/Router/*.onnx filter=lfs diff=lfs merge=lfs -text
+Models/ComplexityRouter/*.onnx filter=lfs diff=lfs merge=lfs -text
+Models/ContentRouter/*.onnx filter=lfs diff=lfs merge=lfs -text

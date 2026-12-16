@@ -68,10 +68,9 @@ internal static class CopilotRuntimeConfiguration
                 nameof(options));
         }
 
-        if (options.AutoRouting.Enabled && options.Custom.IsConfigured)
+        if (options.AutoRouting.RoutingEnabled && options.Custom.IsConfigured)
         {
-            var routingPolicy = AutoRoutingConfiguration.BuildPolicy(options.AutoRouting);
-            if (routingPolicy.IsEnabled && routingPolicy.UsesCopilot)
+            if (AutoRoutingConfiguration.UsesCopilotProvider(options.AutoRouting))
             {
                 throw new ArgumentException(
                     "Proxy auto-routing that contains Copilot targets cannot be combined with process-wide custom provider configuration.",

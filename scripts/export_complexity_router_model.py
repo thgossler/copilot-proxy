@@ -2,10 +2,10 @@
 """Export and quantize the RouteLLM complexity classifier for Copilot Proxy.
 
 Run in an isolated Python 3.12 environment with:
-  uv venv --python 3.12 .venv-router
-  uv pip install --python .venv-router/bin/python \
+  uv venv --python 3.12 .venv-complexity-router
+  uv pip install --python .venv-complexity-router/bin/python \
     'optimum[onnxruntime]' transformers huggingface-hub sentencepiece onnx
-  .venv-router/bin/python scripts/export_router_model.py
+  .venv-complexity-router/bin/python scripts/export_complexity_router_model.py
 """
 
 from __future__ import annotations
@@ -35,8 +35,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path("Models/Router"),
-        help="Destination directory (default: Models/Router)",
+        default=Path("Models/ComplexityRouter"),
+        help="Destination directory (default: Models/ComplexityRouter)",
     )
     parser.add_argument(
         "--revision",
@@ -124,7 +124,7 @@ def write_metadata(model_path: Path, snapshot: Path, output: Path, revision: str
                 "bytes": path.stat().st_size,
             }
             for path in sorted(output.iterdir())
-            if path.is_file() and path.name != "router-metadata.json" and path.name != "SHA256SUMS"
+            if path.is_file() and path.name != "complexity-router-metadata.json" and path.name != "SHA256SUMS"
         },
     }
     return metadata
@@ -178,7 +178,7 @@ def main() -> None:
 
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="copilot-proxy-router-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="copilot-proxy-complexity-router-") as temporary:
         temporary_path = Path(temporary)
         snapshot = Path(
             snapshot_download(
@@ -227,7 +227,7 @@ def main() -> None:
             verify_score_parity(exported, output / MODEL_FILENAME)
 
         metadata = write_metadata(output / MODEL_FILENAME, snapshot, output, args.revision)
-        (output / "router-metadata.json").write_text(
+        (output / "complexity-router-metadata.json").write_text(
             json.dumps(metadata, indent=2) + "\n",
             encoding="utf-8",
         )
@@ -238,7 +238,7 @@ def main() -> None:
         )
         (output / "SHA256SUMS").write_text(checksums, encoding="ascii")
 
-    print(f"Wrote verified router bundle to {output}")
+    print(f"Wrote verified complexity router bundle to {output}")
 
 
 if __name__ == "__main__":

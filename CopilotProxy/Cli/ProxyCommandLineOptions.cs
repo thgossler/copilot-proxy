@@ -247,9 +247,21 @@ internal sealed class ProxyCommandLineOptions
         AllowMultipleArgumentsPerToken = true
     };
 
-    public Option<bool> AutoRouting { get; } = new("auto-routing", ["--auto-routing"])
+    public Option<bool> AutoRoutingComplexity { get; } = new(
+        "auto-routing-complexity",
+        ["--auto-routing-complexity", "--auto-routing"])
     {
-        Description = "Enable the proxy-owned 'router' virtual model."
+        Description = "Enable complexity auto-routing and the proxy-owned 'router' virtual model."
+    };
+
+    public Option<bool> AutoRoutingContent { get; } = new("auto-routing-content", ["--auto-routing-content"])
+    {
+        Description = "Enable semantic content-vector auto-routing."
+    };
+
+    public Option<bool> UpdateContentRouterModel { get; } = new("update-content-router-model", ["--update-content-router-model"])
+    {
+        Description = "Check and update the managed content-router model bundle before startup."
     };
 
     public Option<string?> AutoRoutingVirtualModel { get; } = new("auto-routing-virtual-model", ["--auto-routing-virtual-model"])
@@ -268,29 +280,39 @@ internal sealed class ProxyCommandLineOptions
         Arity = ArgumentArity.ZeroOrOne
     };
 
-    public Option<string?> AutoRoutingLow { get; } = new("auto-routing-low", ["--auto-routing-low"])
+    public Option<string?> AutoRoutingComplexityLow { get; } = new(
+        "auto-routing-complexity-low",
+        ["--auto-routing-complexity-low", "--auto-routing-low"])
     {
-        Description = "Low tier target in copilot:<model> or custom:<model> form."
+        Description = "Low complexity tier target in copilot:<model> or custom:<model> form."
     };
 
-    public Option<string?> AutoRoutingMiddle { get; } = new("auto-routing-middle", ["--auto-routing-middle"])
+    public Option<string?> AutoRoutingComplexityMiddle { get; } = new(
+        "auto-routing-complexity-middle",
+        ["--auto-routing-complexity-middle", "--auto-routing-middle"])
     {
-        Description = "Middle tier target in copilot:<model> or custom:<model> form."
+        Description = "Middle complexity tier target in copilot:<model> or custom:<model> form."
     };
 
-    public Option<string?> AutoRoutingHigh { get; } = new("auto-routing-high", ["--auto-routing-high"])
+    public Option<string?> AutoRoutingComplexityHigh { get; } = new(
+        "auto-routing-complexity-high",
+        ["--auto-routing-complexity-high", "--auto-routing-high"])
     {
-        Description = "High tier target in copilot:<model> or custom:<model> form."
+        Description = "High complexity tier target in copilot:<model> or custom:<model> form."
     };
 
-    public Option<double?> AutoRoutingLowToMiddleThreshold { get; } = new("auto-routing-threshold-low-middle", ["--auto-routing-threshold-low-middle"])
+    public Option<double?> AutoRoutingComplexityLowToMiddleThreshold { get; } = new(
+        "auto-routing-complexity-threshold-low-middle",
+        ["--auto-routing-complexity-threshold-low-middle", "--auto-routing-threshold-low-middle"])
     {
-        Description = "Strong-model win-rate threshold for selecting the middle tier."
+        Description = "Complexity strong-model win-rate threshold for selecting the middle tier."
     };
 
-    public Option<double?> AutoRoutingMiddleToHighThreshold { get; } = new("auto-routing-threshold-middle-high", ["--auto-routing-threshold-middle-high"])
+    public Option<double?> AutoRoutingComplexityMiddleToHighThreshold { get; } = new(
+        "auto-routing-complexity-threshold-middle-high",
+        ["--auto-routing-complexity-threshold-middle-high", "--auto-routing-threshold-middle-high"])
     {
-        Description = "Strong-model win-rate threshold for selecting the high tier."
+        Description = "Complexity strong-model win-rate threshold for selecting the high tier."
     };
 
     public Option<string?> AutoRoutingFallback { get; } = new("auto-routing-fallback", ["--auto-routing-fallback"])
@@ -298,19 +320,25 @@ internal sealed class ProxyCommandLineOptions
         Description = "Fallback tier when router inference is unavailable: low, middle, or high."
     };
 
-    public Option<int?> AutoRoutingLowContextTokens { get; } = new("auto-routing-low-context-tokens", ["--auto-routing-low-context-tokens"])
+    public Option<int?> AutoRoutingComplexityLowContextTokens { get; } = new(
+        "auto-routing-complexity-low-context-tokens",
+        ["--auto-routing-complexity-low-context-tokens", "--auto-routing-low-context-tokens"])
     {
-        Description = "Low-tier total context window in tokens."
+        Description = "Low complexity-tier total context window in tokens."
     };
 
-    public Option<int?> AutoRoutingMiddleContextTokens { get; } = new("auto-routing-middle-context-tokens", ["--auto-routing-middle-context-tokens"])
+    public Option<int?> AutoRoutingComplexityMiddleContextTokens { get; } = new(
+        "auto-routing-complexity-middle-context-tokens",
+        ["--auto-routing-complexity-middle-context-tokens", "--auto-routing-middle-context-tokens"])
     {
-        Description = "Middle-tier total context window in tokens."
+        Description = "Middle complexity-tier total context window in tokens."
     };
 
-    public Option<int?> AutoRoutingHighContextTokens { get; } = new("auto-routing-high-context-tokens", ["--auto-routing-high-context-tokens"])
+    public Option<int?> AutoRoutingComplexityHighContextTokens { get; } = new(
+        "auto-routing-complexity-high-context-tokens",
+        ["--auto-routing-complexity-high-context-tokens", "--auto-routing-high-context-tokens"])
     {
-        Description = "High-tier total context window in tokens."
+        Description = "High complexity-tier total context window in tokens."
     };
 
     public Option<string?> AutoRoutingContextOverflow { get; } = new("auto-routing-context-overflow", ["--auto-routing-context-overflow"])
@@ -323,24 +351,32 @@ internal sealed class ProxyCommandLineOptions
         Description = "Output-token reserve used for routing when max output is not specified."
     };
 
-    public Option<string?> AutoRoutingModelPath { get; } = new("auto-routing-model-path", ["--auto-routing-model-path"])
+    public Option<string?> AutoRoutingComplexityModelPath { get; } = new(
+        "auto-routing-complexity-model-path",
+        ["--auto-routing-complexity-model-path", "--auto-routing-model-path"])
     {
-        Description = "Path to the quantized ONNX router model."
+        Description = "Path to the quantized ONNX complexity router model."
     };
 
-    public Option<string?> AutoRoutingVocabPath { get; } = new("auto-routing-vocab-path", ["--auto-routing-vocab-path"])
+    public Option<string?> AutoRoutingComplexityVocabPath { get; } = new(
+        "auto-routing-complexity-vocab-path",
+        ["--auto-routing-complexity-vocab-path", "--auto-routing-vocab-path"])
     {
-        Description = "Path to the router tokenizer.json or SentencePiece model."
+        Description = "Path to the complexity router tokenizer JSON or SentencePiece model."
     };
 
-    public Option<string?> AutoRoutingMetadataPath { get; } = new("auto-routing-metadata-path", ["--auto-routing-metadata-path"])
+    public Option<string?> AutoRoutingComplexityMetadataPath { get; } = new(
+        "auto-routing-complexity-metadata-path",
+        ["--auto-routing-complexity-metadata-path", "--auto-routing-metadata-path"])
     {
-        Description = "Path to router metadata JSON."
+        Description = "Path to complexity router metadata JSON."
     };
 
-    public Option<bool> UpdateAutoRoutingModel { get; } = new("update-model", ["--update-model"])
+    public Option<bool> UpdateComplexityRouterModel { get; } = new(
+        "update-complexity-router-model",
+        ["--update-complexity-router-model", "--update-model"])
     {
-        Description = "Check and update the managed auto-routing model bundle before startup."
+        Description = "Check and update the managed complexity router model bundle before startup."
     };
 
     public IEnumerable<Option> All =>
@@ -356,12 +392,13 @@ internal sealed class ProxyCommandLineOptions
         GhesHost, GhesToken, Environment,
         AzureEndpoint, AzureApiKey, AzureApiVersion, AzureDeployments,
         CustomType, CustomWireApi, CustomBaseUrl, CustomApiKey, CustomBearerToken, CustomAzureApiVersion, CustomHeaders,
-        AutoRouting, AutoRoutingVirtualModel, AutoRoutingConfig, AutoRoutingInit,
-        AutoRoutingLow, AutoRoutingMiddle, AutoRoutingHigh,
-        AutoRoutingLowToMiddleThreshold, AutoRoutingMiddleToHighThreshold, AutoRoutingFallback,
-        AutoRoutingLowContextTokens, AutoRoutingMiddleContextTokens, AutoRoutingHighContextTokens,
+        AutoRoutingComplexity, AutoRoutingContent, UpdateContentRouterModel,
+        AutoRoutingVirtualModel, AutoRoutingConfig, AutoRoutingInit,
+        AutoRoutingComplexityLow, AutoRoutingComplexityMiddle, AutoRoutingComplexityHigh,
+        AutoRoutingComplexityLowToMiddleThreshold, AutoRoutingComplexityMiddleToHighThreshold, AutoRoutingFallback,
+        AutoRoutingComplexityLowContextTokens, AutoRoutingComplexityMiddleContextTokens, AutoRoutingComplexityHighContextTokens,
         AutoRoutingContextOverflow, AutoRoutingOutputReserveTokens,
-        AutoRoutingModelPath, AutoRoutingVocabPath, AutoRoutingMetadataPath, UpdateAutoRoutingModel
+        AutoRoutingComplexityModelPath, AutoRoutingComplexityVocabPath, AutoRoutingComplexityMetadataPath, UpdateComplexityRouterModel
     ];
 
     public ProxyOptions Bind(ParseResult parseResult)
@@ -388,8 +425,8 @@ internal sealed class ProxyCommandLineOptions
             AzureApiVersion = parseResult.GetValue(CustomAzureApiVersion),
             Headers = CopilotOptions.ParseEnvironment(parseResult.GetValue(CustomHeaders) ?? [])
         };
-        if (autoRouting.Enabled &&
-            AutoRoutingConfiguration.BuildPolicy(autoRouting).UsesCustom)
+        if (autoRouting.RoutingEnabled &&
+            AutoRoutingConfiguration.UsesCustomProvider(autoRouting))
         {
             if (!string.IsNullOrWhiteSpace(custom.Type) &&
                 !string.Equals(custom.Type, "openai", StringComparison.OrdinalIgnoreCase))
@@ -457,17 +494,19 @@ internal sealed class ProxyCommandLineOptions
     {
         var configurationPath = parseResult.GetValue(AutoRoutingConfig);
         var options = AutoRoutingConfiguration.Load(configurationPath);
-        options.Enabled |= parseResult.GetValue(AutoRouting);
-        options.UpdateModel |= parseResult.GetValue(UpdateAutoRoutingModel);
+        options.Complexity.Enabled |= parseResult.GetValue(AutoRoutingComplexity);
+        options.Content.Enabled |= parseResult.GetValue(AutoRoutingContent);
+        options.UpdateComplexityRouterModel |= parseResult.GetValue(UpdateComplexityRouterModel);
+        options.Content.UpdateModel |= parseResult.GetValue(UpdateContentRouterModel);
 
         var virtualModel = parseResult.GetValue(AutoRoutingVirtualModel);
         if (!string.IsNullOrWhiteSpace(virtualModel)) options.VirtualModel = virtualModel;
-        var low = parseResult.GetValue(AutoRoutingLow);
-        var middle = parseResult.GetValue(AutoRoutingMiddle);
-        var high = parseResult.GetValue(AutoRoutingHigh);
-        if (!string.IsNullOrWhiteSpace(low)) options.Targets.Low = AutoRoutingConfiguration.ParseTarget(low, "--auto-routing-low");
-        if (!string.IsNullOrWhiteSpace(middle)) options.Targets.Middle = AutoRoutingConfiguration.ParseTarget(middle, "--auto-routing-middle");
-        if (!string.IsNullOrWhiteSpace(high)) options.Targets.High = AutoRoutingConfiguration.ParseTarget(high, "--auto-routing-high");
+        var low = parseResult.GetValue(AutoRoutingComplexityLow);
+        var middle = parseResult.GetValue(AutoRoutingComplexityMiddle);
+        var high = parseResult.GetValue(AutoRoutingComplexityHigh);
+        if (!string.IsNullOrWhiteSpace(low)) options.ComplexityTargets.Low = AutoRoutingConfiguration.ParseTarget(low, "--auto-routing-complexity-low");
+        if (!string.IsNullOrWhiteSpace(middle)) options.ComplexityTargets.Middle = AutoRoutingConfiguration.ParseTarget(middle, "--auto-routing-complexity-middle");
+        if (!string.IsNullOrWhiteSpace(high)) options.ComplexityTargets.High = AutoRoutingConfiguration.ParseTarget(high, "--auto-routing-complexity-high");
 
         var baseUrl = parseResult.GetValue(CustomBaseUrl);
         var apiKey = parseResult.GetValue(CustomApiKey);
@@ -478,41 +517,41 @@ internal sealed class ProxyCommandLineOptions
         var headers = parseResult.GetValue(CustomHeaders) ?? [];
         if (headers.Length > 0) options.Providers.Custom.Headers = CopilotOptions.ParseEnvironment(headers);
 
-        var lowToMiddle = parseResult.GetValue(AutoRoutingLowToMiddleThreshold);
-        var middleToHigh = parseResult.GetValue(AutoRoutingMiddleToHighThreshold);
-        if (lowToMiddle.HasValue) options.Thresholds.LowToMiddle = lowToMiddle.Value;
-        if (middleToHigh.HasValue) options.Thresholds.MiddleToHigh = middleToHigh.Value;
+        var lowToMiddle = parseResult.GetValue(AutoRoutingComplexityLowToMiddleThreshold);
+        var middleToHigh = parseResult.GetValue(AutoRoutingComplexityMiddleToHighThreshold);
+        if (lowToMiddle.HasValue) options.ComplexityThresholds.LowToMiddle = lowToMiddle.Value;
+        if (middleToHigh.HasValue) options.ComplexityThresholds.MiddleToHigh = middleToHigh.Value;
         var fallback = parseResult.GetValue(AutoRoutingFallback);
         if (!string.IsNullOrWhiteSpace(fallback)) options.FallbackTier = fallback;
-        var lowContext = parseResult.GetValue(AutoRoutingLowContextTokens);
-        var middleContext = parseResult.GetValue(AutoRoutingMiddleContextTokens);
-        var highContext = parseResult.GetValue(AutoRoutingHighContextTokens);
+        var lowContext = parseResult.GetValue(AutoRoutingComplexityLowContextTokens);
+        var middleContext = parseResult.GetValue(AutoRoutingComplexityMiddleContextTokens);
+        var highContext = parseResult.GetValue(AutoRoutingComplexityHighContextTokens);
         if (lowContext.HasValue)
         {
-            options.Targets.Low ??= new AutoRoutingTarget();
-            options.Targets.Low.ContextWindowTokens = lowContext.Value;
+            options.ComplexityTargets.Low ??= new AutoRoutingTarget();
+            options.ComplexityTargets.Low.ContextWindowTokens = lowContext.Value;
         }
         if (middleContext.HasValue)
         {
-            options.Targets.Middle ??= new AutoRoutingTarget();
-            options.Targets.Middle.ContextWindowTokens = middleContext.Value;
+            options.ComplexityTargets.Middle ??= new AutoRoutingTarget();
+            options.ComplexityTargets.Middle.ContextWindowTokens = middleContext.Value;
         }
         if (highContext.HasValue)
         {
-            options.Targets.High ??= new AutoRoutingTarget();
-            options.Targets.High.ContextWindowTokens = highContext.Value;
+            options.ComplexityTargets.High ??= new AutoRoutingTarget();
+            options.ComplexityTargets.High.ContextWindowTokens = highContext.Value;
         }
         var contextOverflow = parseResult.GetValue(AutoRoutingContextOverflow);
         if (!string.IsNullOrWhiteSpace(contextOverflow)) options.Context.OverflowBehavior = contextOverflow;
         var outputReserve = parseResult.GetValue(AutoRoutingOutputReserveTokens);
         if (outputReserve.HasValue) options.Context.DefaultOutputReserveTokens = outputReserve.Value;
 
-        var modelPath = parseResult.GetValue(AutoRoutingModelPath);
-        var vocabPath = parseResult.GetValue(AutoRoutingVocabPath);
-        var metadataPath = parseResult.GetValue(AutoRoutingMetadataPath);
-        if (!string.IsNullOrWhiteSpace(modelPath)) options.RouterModel.ModelPath = PlatformPath.GetFullPath(modelPath);
-        if (!string.IsNullOrWhiteSpace(vocabPath)) options.RouterModel.VocabPath = PlatformPath.GetFullPath(vocabPath);
-        if (!string.IsNullOrWhiteSpace(metadataPath)) options.RouterModel.MetadataPath = PlatformPath.GetFullPath(metadataPath);
+        var modelPath = parseResult.GetValue(AutoRoutingComplexityModelPath);
+        var vocabPath = parseResult.GetValue(AutoRoutingComplexityVocabPath);
+        var metadataPath = parseResult.GetValue(AutoRoutingComplexityMetadataPath);
+        if (!string.IsNullOrWhiteSpace(modelPath)) options.ComplexityRouterModel.ModelPath = PlatformPath.GetFullPath(modelPath);
+        if (!string.IsNullOrWhiteSpace(vocabPath)) options.ComplexityRouterModel.VocabPath = PlatformPath.GetFullPath(vocabPath);
+        if (!string.IsNullOrWhiteSpace(metadataPath)) options.ComplexityRouterModel.MetadataPath = PlatformPath.GetFullPath(metadataPath);
 
         var initResult = parseResult.GetResult(AutoRoutingInit);
         if (initResult != null)
@@ -526,7 +565,7 @@ internal sealed class ProxyCommandLineOptions
             AutoRoutingConfiguration.Initialize(initPath, options);
         }
 
-        if (options.Enabled || options.UpdateModel)
+        if (options.RoutingEnabled || options.UpdateComplexityRouterModel || options.Content.UpdateModel)
         {
             AutoRoutingConfiguration.Validate(options);
         }

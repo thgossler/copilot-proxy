@@ -315,7 +315,7 @@ Supported options:
 
 Outside auto-routing, the Custom Provider configuration is applied to every Copilot SDK session through the runtime's named provider API.
 
-When `--auto-routing` contains one or more `custom:<model>` targets, the same base URL, credential, and header options configure the direct OpenAI-compatible connection for those targets. They are not installed as a process-wide provider configuration on Copilot sessions. The model target prefix is `custom:`, not `openai:`, to distinguish a custom endpoint from the OpenAI wire protocol it uses.
+When `--auto-routing-complexity` contains one or more `custom:<model>` complexity targets, the same base URL, credential, and header options configure the direct OpenAI-compatible connection for those targets. The previous `--auto-routing` spelling remains supported as a compatibility alias. They are not installed as a process-wide provider configuration on Copilot sessions. The model target prefix is `custom:`, not `openai:`, to distinguish a custom endpoint from the OpenAI wire protocol it uses.
 
 The connection values can come from `COPILOT_PROXY_CUSTOM_BASE_URL`, `COPILOT_PROXY_CUSTOM_API_KEY`, or `COPILOT_PROXY_CUSTOM_BEARER_TOKEN`; explicit CLI options take precedence. See [Local Complexity-Based Auto-Routing](auto-routing.md) for complete examples and context-window behavior.
 

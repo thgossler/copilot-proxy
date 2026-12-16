@@ -33,7 +33,8 @@ internal static class ProxyHost
         using var tlsCertificate = resolvedTlsCertificate?.Certificate;
         var app = BuildApplication(options, tlsCertificate);
         var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("CopilotProxy");
-        await app.Services.GetRequiredService<RouterModelBundleService>().PrepareAsync(cancellationToken);
+        await app.Services.GetRequiredService<ComplexityRouterModelBundleService>().PrepareAsync(cancellationToken);
+        await app.Services.GetRequiredService<ContentRouterModelBundleService>().PrepareAsync(cancellationToken);
         var backend = app.Services.GetRequiredService<ICopilotBackend>();
 
         if (resolvedTlsCertificate?.Generated == true)
@@ -142,24 +143,24 @@ internal static class ProxyHost
 
     internal static bool ShouldStartCopilotAtStartup(ProxyOptions options)
     {
-        if (!options.AutoRouting.Enabled)
+        if (!options.AutoRouting.RoutingEnabled)
         {
             return true;
         }
 
-        var policy = AutoRoutingConfiguration.BuildPolicy(options.AutoRouting);
-        return !policy.IsEnabled || !policy.UsesCustom;
+        return !AutoRoutingConfiguration.HasUsableConfiguration(options.AutoRouting) ||
+            !AutoRoutingConfiguration.UsesCustomProvider(options.AutoRouting);
     }
 
     private static void WarnIfAutoRoutingDisabled(ProxyOptions options, ILogger logger)
     {
-        if (!options.AutoRouting.Enabled)
+        if (!options.AutoRouting.RoutingEnabled)
         {
             return;
         }
 
         var policy = AutoRoutingConfiguration.BuildPolicy(options.AutoRouting);
-        if (policy.IsEnabled)
+        if (AutoRoutingConfiguration.HasUsableConfiguration(options.AutoRouting))
         {
             return;
         }
@@ -237,12 +238,17 @@ internal static class ProxyHost
         builder.Services.AddSingleton<ICopilotBackend, CopilotSdkBackend>();
         builder.Services.AddHttpClient<IOpenAiCompatibleChatBackend, OpenAiCompatibleChatBackend>()
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
-        builder.Services.AddHttpClient<RouterModelBundleService>()
+        builder.Services.AddHttpClient<ComplexityRouterModelBundleService>()
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+        builder.Services.AddHttpClient<ContentRouterModelBundleService>()
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         builder.Services.AddSingleton<IChatBackend, ChatBackendDispatcher>();
-        builder.Services.AddSingleton<IBertDifficultyRouter>(services => new BertDifficultyRouter(
-            options.AutoRouting.RouterModel,
-            services.GetRequiredService<ILogger<BertDifficultyRouter>>()));
+        builder.Services.AddSingleton<IComplexityRouter>(services => new ComplexityRouter(
+            options.AutoRouting.ComplexityRouterModel,
+            services.GetRequiredService<ILogger<ComplexityRouter>>()));
+        builder.Services.AddSingleton<IContentVectorRouter>(services => new ContentVectorRouter(
+            options.AutoRouting.Content,
+            services.GetRequiredService<ILogger<ContentVectorRouter>>()));
         builder.Services.AddSingleton<IAutoModelResolver, AutoModelResolver>();
         builder.Services.AddHttpClient<IAzureFoundryProxy, AzureFoundryProxy>();
         builder.Services.AddSingleton<ModelCatalog>();
@@ -258,7 +264,11 @@ internal static class ProxyHost
                     "x-proxy-routed-tier",
                     "x-proxy-routed-model",
                     "x-proxy-route-reason",
+                    "x-proxy-complexity-score",
                     "x-proxy-difficulty-score",
+                    "x-proxy-content-route",
+                    "x-proxy-content-similarity",
+                    "x-proxy-content-latency-ms",
                     "x-proxy-router-latency-ms"));
         });
 

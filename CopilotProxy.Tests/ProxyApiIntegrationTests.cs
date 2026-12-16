@@ -84,7 +84,7 @@ public class ProxyApiIntegrationTests
         var options = CreateAutoRoutingOptions();
         var resolver = new AutoModelResolver(
             options,
-            new FixedDifficultyRouter(0.1),
+            new FixedComplexityRouter(0.1),
             NullLogger<AutoModelResolver>.Instance);
         var local = new FakeOpenAiCompatibleBackend();
         await using var host = await TestHostBuilder.StartAsync(
@@ -103,7 +103,48 @@ public class ProxyApiIntegrationTests
         Assert.Equal("custom", response.Headers.GetValues("X-Proxy-Routed-Provider").Single());
         Assert.Equal("low", response.Headers.GetValues("X-Proxy-Routed-Tier").Single());
         Assert.Equal("local-small", response.Headers.GetValues("X-Proxy-Routed-Model").Single());
+        Assert.Equal("0.1", response.Headers.GetValues("X-Proxy-Complexity-Score").Single());
+        Assert.Equal("0.1", response.Headers.GetValues("X-Proxy-Difficulty-Score").Single());
         Assert.Equal("local-small", Assert.Single(local.Requests).Model);
+    }
+
+    [Fact]
+    public async Task Router_ContentMatch_DispatchesExactTargetAndEmitsMetadata()
+    {
+        var options = CreateAutoRoutingOptions();
+        options.AutoRouting.Content.Enabled = true;
+        var resolver = new AutoModelResolver(
+            options,
+            new FixedComplexityRouter(0.9),
+            NullLogger<AutoModelResolver>.Instance,
+            new FixedContentRouter(new ContentRouteMatch(
+                "knowledge-base",
+                new AutoRoutingTarget { Provider = "custom", Model = "knowledge-model" },
+                100_000,
+                0.93,
+                Sticky: false,
+                Latency: TimeSpan.FromMilliseconds(2))));
+        var local = new FakeOpenAiCompatibleBackend();
+        await using var host = await TestHostBuilder.StartAsync(
+            new FakeBackend(),
+            options: options,
+            autoResolver: resolver,
+            openAiBackend: local);
+
+        var response = await host.GetTestClient().PostAsync(
+            "/v1/chat/completions",
+            new StringContent(
+                "{\"model\":\"router\",\"messages\":[{\"role\":\"user\",\"content\":\"Search internal documentation\"}]}",
+                Encoding.UTF8,
+                "application/json"));
+
+        response.EnsureSuccessStatusCode();
+        Assert.Equal("knowledge-model", Assert.Single(local.Requests).Model);
+        Assert.Equal("content", response.Headers.GetValues("X-Proxy-Routed-Tier").Single());
+        Assert.Equal("content-vector:knowledge-base", response.Headers.GetValues("X-Proxy-Route-Reason").Single());
+        Assert.Equal("knowledge-base", response.Headers.GetValues("X-Proxy-Content-Route").Single());
+        Assert.Equal("0.93", response.Headers.GetValues("X-Proxy-Content-Similarity").Single());
+        Assert.Equal("2", response.Headers.GetValues("X-Proxy-Content-Latency-Ms").Single());
     }
 
     [Fact]
@@ -111,11 +152,11 @@ public class ProxyApiIntegrationTests
     {
         var backend = new FakeBackend();
         var options = CreateAutoRoutingOptions();
-        options.AutoRouting.Targets.High = new AutoRoutingTarget { Provider = "custom", Model = "local-large" };
-        options.AutoRouting.Targets.Middle = null;
+        options.AutoRouting.ComplexityTargets.High = new AutoRoutingTarget { Provider = "custom", Model = "local-large" };
+        options.AutoRouting.ComplexityTargets.Middle = null;
         var resolver = new AutoModelResolver(
             options,
-            new FixedDifficultyRouter(0.1),
+            new FixedComplexityRouter(0.1),
             NullLogger<AutoModelResolver>.Instance);
         await using var host = await TestHostBuilder.StartAsync(backend, options: options, autoResolver: resolver);
 
@@ -143,7 +184,7 @@ public class ProxyApiIntegrationTests
         var options = CreateAutoRoutingOptions();
         var resolver = new AutoModelResolver(
             options,
-            new FixedDifficultyRouter(0.9),
+            new FixedComplexityRouter(0.9),
             NullLogger<AutoModelResolver>.Instance);
         await using var host = await TestHostBuilder.StartAsync(backend, options: options, autoResolver: resolver);
 
@@ -1477,8 +1518,8 @@ public class ProxyApiIntegrationTests
         {
             AutoRouting = new AutoRoutingOptions
             {
-                Enabled = true,
-                Targets = new AutoRoutingTargetOptions
+                Complexity = new AutoRoutingComplexityOptions { Enabled = true },
+                ComplexityTargets = new AutoRoutingComplexityTargetsOptions
                 {
                     Low = new AutoRoutingTarget { Provider = "custom", Model = "local-small" },
                     Middle = new AutoRoutingTarget { Provider = "copilot", Model = "model-a" },
@@ -1492,18 +1533,28 @@ public class ProxyApiIntegrationTests
         };
     }
 
-    private sealed class FixedDifficultyRouter : IBertDifficultyRouter
+    private sealed class FixedComplexityRouter : IComplexityRouter
     {
         private readonly double _score;
 
-        public FixedDifficultyRouter(double score)
+        public FixedComplexityRouter(double score)
         {
             _score = score;
         }
 
         public bool IsAvailable => true;
-        public Task<DifficultyPrediction> PredictStrongWinRateAsync(string prompt, CancellationToken cancellationToken) =>
-            Task.FromResult(new DifficultyPrediction(_score, TimeSpan.FromMilliseconds(1)));
+        public Task<ComplexityPrediction> PredictComplexityAsync(string prompt, CancellationToken cancellationToken) =>
+            Task.FromResult(new ComplexityPrediction(_score, TimeSpan.FromMilliseconds(1)));
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class FixedContentRouter(ContentRouteMatch? match) : IContentVectorRouter
+    {
+        public bool IsAvailable => true;
+        public Task<ContentRouteMatch?> MatchAsync(string text, CancellationToken cancellationToken) =>
+            Task.FromResult(match);
         public void Dispose()
         {
         }

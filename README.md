@@ -39,13 +39,13 @@ background installation, protocol translation, streaming, tools, model discovery
 and Custom Provider endpoints.
 
 It can translate requests into Microsoft Copilot SDK sessions or send them to a
-custom OpenAI-compatible endpoint. Optional `router` mode adds straightforward
-complexity-based selection across cloud and local models without moving routing
-prompts or conversation history to another service.
+custom OpenAI-compatible endpoint. Optional `router` mode adds local semantic
+and complexity-based selection across cloud and local models without moving
+routing prompts or conversation history to another service.
 
 Its differentiator is the combination of the official SDK runtime, isolated
-per-request sessions, optional in-process complexity routing across Copilot and
-Custom Provider models, GitHub Enterprise Cloud data-residency routing, direct
+per-request sessions, optional in-process semantic and complexity routing
+across Copilot and Custom Provider models, GitHub Enterprise Cloud data-residency routing, direct
 TLS, optional client authentication, and per-user OS background-service operation.
 
 Example uses include local tools that don't support access key or provider
@@ -644,7 +644,7 @@ unprotected listener to an untrusted network.
 ## Documentation
 
 - [Configuration](docs/configuration.md)
-- [Local Complexity-Based Auto-Routing](docs/auto-routing.md)
+- [Local Auto-Routing](docs/auto-routing.md)
 - [API Compatibility](docs/api-compatibility.md)
 - [Session Isolation and
   Authentication](docs/session-isolation-and-authentication.md)
