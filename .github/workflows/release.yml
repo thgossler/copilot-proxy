@@ -29,6 +29,12 @@ jobs:
         with:
           lfs: true
 
+      - name: Verify auto-routing model assets
+        shell: bash
+        run: |
+          git lfs pull
+          scripts/verify-auto-routing-models.sh
+
       - name: Validate tag version
         id: version
         shell: bash
