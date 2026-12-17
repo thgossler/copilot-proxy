@@ -11,6 +11,8 @@ namespace CopilotProxy.Services;
 
 public interface IOpenAiCompatibleChatBackend
 {
+    Task<IReadOnlyList<OpenAiCompatibleProviderModel>> ListModelsAsync(CancellationToken cancellationToken);
+
     Task<CopilotChatResult> ChatAsync(
         CopilotChatRequest request,
         IProgress<string>? textStream,
@@ -18,6 +20,13 @@ public interface IOpenAiCompatibleChatBackend
         IProgress<string>? reasoningStream,
         CancellationToken cancellationToken);
 }
+
+public sealed record OpenAiCompatibleProviderModel(
+    string Id,
+    string Name,
+    bool Vision,
+    bool Reasoning,
+    long? ContextWindowTokens);
 
 public sealed class OpenAiCompatibleChatBackend : IOpenAiCompatibleChatBackend
 {
@@ -31,8 +40,56 @@ public sealed class OpenAiCompatibleChatBackend : IOpenAiCompatibleChatBackend
         ILogger<OpenAiCompatibleChatBackend> logger)
     {
         _httpClient = httpClient;
-        _options = options.AutoRouting.Providers.Custom;
+        _options = ResolveOptions(options);
         _logger = logger;
+    }
+
+    public async Task<IReadOnlyList<OpenAiCompatibleProviderModel>> ListModelsAsync(CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(_options.BaseUrl))
+        {
+            return [];
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, BuildModelsEndpoint(_options.BaseUrl));
+        AddHeaders(request);
+        try
+        {
+            using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            response.EnsureSuccessStatusCode();
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+            using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+            if (!document.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
+            {
+                return [];
+            }
+
+            var models = new List<OpenAiCompatibleProviderModel>();
+            foreach (var item in data.EnumerateArray())
+            {
+                var id = GetString(item, "id");
+                if (string.IsNullOrWhiteSpace(id))
+                {
+                    continue;
+                }
+                models.Add(new OpenAiCompatibleProviderModel(
+                    id,
+                    id,
+                    item.TryGetProperty("vision", out var vision) && vision.ValueKind == JsonValueKind.True,
+                    item.TryGetProperty("reasoning", out var reasoning) && reasoning.ValueKind == JsonValueKind.Object,
+                    item.TryGetProperty("context_length", out var context) && context.TryGetInt64(out var contextValue)
+                        ? contextValue
+                        : item.TryGetProperty("max_model_len", out var maximum) && maximum.TryGetInt64(out var maximumValue)
+                            ? maximumValue
+                            : null));
+            }
+            return models;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            _logger.LogWarning(exception, "Custom OpenAI-compatible provider model discovery failed for {BaseUrl}.", _options.BaseUrl);
+            return [];
+        }
     }
 
     public async Task<CopilotChatResult> ChatAsync(
@@ -372,6 +429,41 @@ public sealed class OpenAiCompatibleChatBackend : IOpenAiCompatibleChatBackend
         return Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) && string.IsNullOrEmpty(uri.AbsolutePath.Trim('/'))
             ? $"{trimmed}/v1/chat/completions"
             : $"{trimmed}/chat/completions";
+    }
+
+    private static string BuildModelsEndpoint(string baseUrl)
+    {
+        var trimmed = baseUrl.TrimEnd('/');
+        if (trimmed.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
+        {
+            trimmed = trimmed[..^"/chat/completions".Length];
+        }
+        if (trimmed.EndsWith("/models", StringComparison.OrdinalIgnoreCase))
+        {
+            return trimmed;
+        }
+        return Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) && string.IsNullOrEmpty(uri.AbsolutePath.Trim('/'))
+            ? $"{trimmed}/v1/models"
+            : $"{trimmed}/models";
+    }
+
+    private static AutoRoutingCustomProviderOptions ResolveOptions(ProxyOptions options)
+    {
+        if (!string.IsNullOrWhiteSpace(options.AutoRouting.Providers.Custom.BaseUrl))
+        {
+            return options.AutoRouting.Providers.Custom;
+        }
+        if (!string.IsNullOrWhiteSpace(options.Custom.BaseUrl))
+        {
+            return new AutoRoutingCustomProviderOptions
+            {
+                BaseUrl = options.Custom.BaseUrl,
+                ApiKey = options.Custom.ApiKey,
+                BearerToken = options.Custom.BearerToken,
+                Headers = options.Custom.Headers
+            };
+        }
+        return options.AutoRouting.Providers.Custom;
     }
 
     private static string? ResolveCredential(string? direct, string? environmentName)

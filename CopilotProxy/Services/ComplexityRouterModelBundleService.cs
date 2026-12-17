@@ -12,9 +12,7 @@ public sealed class ComplexityRouterModelBundleService
 {
     public const string DefaultGitHubRepository = "thgossler/copilot-proxy";
     public const string ReleaseAssetName = "CopilotProxy-Complexity-Router-Model.zip";
-    public const string LegacyReleaseAssetName = "CopilotProxy-Router-Model.zip";
     public const string MetadataFileName = "complexity-router-metadata.json";
-    public const string LegacyMetadataFileName = "router-metadata.json";
 
     private static readonly HashSet<string> ApprovedDownloadHosts = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -105,7 +103,6 @@ public sealed class ComplexityRouterModelBundleService
             ]);
         }
         candidates.Add(Path.Combine(applicationBaseDirectory, "Models", "ComplexityRouter"));
-        candidates.Add(Path.Combine(applicationBaseDirectory, "Models", "Router"));
         candidates.Add(GetUserCacheDirectory());
 
         return candidates
@@ -165,8 +162,6 @@ public sealed class ComplexityRouterModelBundleService
         var release = await GetLatestReleaseAsync(repository, timeout.Token);
         var asset = release.Assets.FirstOrDefault(item =>
                 string.Equals(item.Name, ReleaseAssetName, StringComparison.OrdinalIgnoreCase)) ??
-            release.Assets.FirstOrDefault(item =>
-                string.Equals(item.Name, LegacyReleaseAssetName, StringComparison.OrdinalIgnoreCase)) ??
             throw new InvalidOperationException(
                 $"GitHub release '{release.TagName}' does not contain '{ReleaseAssetName}'.");
 
@@ -283,7 +278,6 @@ public sealed class ComplexityRouterModelBundleService
             "config.json",
             "LICENSE",
             MetadataFileName,
-            LegacyMetadataFileName,
             "SHA256SUMS"
         };
         using var archive = ZipFile.OpenRead(archivePath);
@@ -405,13 +399,8 @@ public sealed class ComplexityRouterModelBundleService
 
     private static string? ResolveMetadataPath(string directory)
     {
-        var canonicalPath = Path.Combine(directory, MetadataFileName);
-        if (File.Exists(canonicalPath))
-        {
-            return canonicalPath;
-        }
-        var legacyPath = Path.Combine(directory, LegacyMetadataFileName);
-        return File.Exists(legacyPath) ? legacyPath : null;
+        var path = Path.Combine(directory, MetadataFileName);
+        return File.Exists(path) ? path : null;
     }
 
     private string GetUserCacheDirectory()

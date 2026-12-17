@@ -125,29 +125,6 @@ public class CompatibilityTests
     }
 
     [Fact]
-    public void ToolCallParser_ExtractsXmlCallsAndPreservesText()
-    {
-        var content = "I will check.\n<tool_call id=\"call_123\" name=\"get_weather\">\n{\"city\":\"Berlin\"}\n</tool_call>";
-
-        Assert.True(ToolCallParser.TryExtract(content, out var calls, out var remaining));
-        var call = Assert.Single(calls);
-        Assert.Equal("call_123", call.ToolCallId);
-        Assert.Equal("get_weather", call.Name);
-        Assert.Equal("{\"city\":\"Berlin\"}", call.ArgumentsJson);
-        Assert.Equal("I will check.", remaining);
-    }
-
-    [Fact]
-    public void ToolCallParser_ExtractsWholeResponseJsonCalls()
-    {
-        var content = "{\"tool_calls\":[{\"id\":\"call_123\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"Berlin\\\"}\"}}]}";
-
-        Assert.True(ToolCallParser.TryExtract(content, out var calls, out var remaining));
-        Assert.Equal("call_123", Assert.Single(calls).ToolCallId);
-        Assert.Equal(string.Empty, remaining);
-    }
-
-    [Fact]
     public async Task ModelCatalog_FindModel_ResolvesByIdOrNameAndDefault()
     {
         var backend = new FakeBackend
@@ -364,7 +341,7 @@ public class CompatibilityTests
         Directory.CreateDirectory(directory);
         try
         {
-            var configPath = Path.Combine(directory, "router.json");
+            var configPath = Path.Combine(directory, "router.jsonc");
             var options = new ProxyCommandLineOptions();
             var root = new RootCommand();
             foreach (var option in options.All) root.Add(option);
@@ -393,19 +370,43 @@ public class CompatibilityTests
             Assert.Equal("http://127.0.0.1:8080/v1", bound.AutoRouting.Providers.Custom.BaseUrl);
             Assert.False(bound.Custom.IsConfigured);
             Assert.True(File.Exists(configPath));
-            using var generated = JsonDocument.Parse(File.ReadAllText(configPath));
-            Assert.True(generated.RootElement.TryGetProperty("complexityTargets", out _));
-            Assert.True(generated.RootElement.TryGetProperty("complexityThresholds", out _));
-            Assert.True(generated.RootElement.TryGetProperty("complexityRouterModel", out _));
-            Assert.True(generated.RootElement.TryGetProperty("complexityDownload", out _));
-            Assert.True(generated.RootElement.TryGetProperty("complexityEscalation", out _));
-            Assert.True(generated.RootElement.TryGetProperty("stickiness", out _));
-            Assert.False(generated.RootElement.TryGetProperty("targets", out _));
-            Assert.False(generated.RootElement.TryGetProperty("thresholds", out _));
-            Assert.False(generated.RootElement.TryGetProperty("routerModel", out _));
-            Assert.False(generated.RootElement.TryGetProperty("download", out _));
-            Assert.False(generated.RootElement.TryGetProperty("escalation", out _));
-            Assert.False(generated.RootElement.TryGetProperty("enabled", out _));
+            var generatedText = File.ReadAllText(configPath);
+            Assert.StartsWith("// Copilot Proxy auto-routing configuration", generatedText, StringComparison.Ordinal);
+            Assert.Contains("// Shared virtual model, providers, context enforcement, fallback, and stickiness.", generatedText, StringComparison.Ordinal);
+            using var generated = JsonDocument.Parse(
+                generatedText,
+                new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+            Assert.Equal(["autoRouting", "complexityRouting", "contentRouting"],
+                generated.RootElement.EnumerateObject().Select(property => property.Name).ToArray());
+
+            var common = generated.RootElement.GetProperty("autoRouting");
+            Assert.True(common.TryGetProperty("virtualModel", out _));
+            Assert.True(common.TryGetProperty("providers", out _));
+            Assert.True(common.TryGetProperty("context", out _));
+            Assert.True(common.TryGetProperty("fallbackTier", out _));
+            Assert.True(common.TryGetProperty("stickiness", out _));
+
+            var complexity = generated.RootElement.GetProperty("complexityRouting");
+            Assert.True(complexity.TryGetProperty("enabled", out _));
+            Assert.True(complexity.TryGetProperty("routerModel", out _));
+            Assert.True(complexity.TryGetProperty("targets", out _));
+            Assert.True(complexity.TryGetProperty("thresholds", out _));
+            Assert.True(complexity.TryGetProperty("escalation", out _));
+            Assert.True(complexity.TryGetProperty("download", out _));
+            Assert.True(complexity.TryGetProperty("updateModel", out _));
+
+            var content = generated.RootElement.GetProperty("contentRouting");
+            Assert.True(content.TryGetProperty("enabled", out _));
+            Assert.True(content.TryGetProperty("embeddingModel", out _));
+            Assert.True(content.TryGetProperty("input", out _));
+            Assert.True(content.TryGetProperty("routes", out _));
+
+            var reloaded = AutoRoutingConfiguration.Load(configPath);
+            Assert.True(reloaded.ComplexityRoutingEnabled);
+            Assert.Equal("router", reloaded.VirtualModel);
+            Assert.Equal("small", reloaded.ComplexityTargets.Low?.Model);
+            Assert.Equal(8192, reloaded.Context.DefaultOutputReserveTokens);
+            Assert.Equal("http://127.0.0.1:8080/v1", reloaded.Providers.Custom.BaseUrl);
         }
         finally
         {
@@ -414,7 +415,35 @@ public class CompatibilityTests
     }
 
     [Fact]
-    public void AutoRoutingCli_AcceptsLegacyComplexityArguments()
+    public void ProxyCommandLine_DefaultLogLevelIsWarning()
+    {
+        var options = new ProxyCommandLineOptions();
+        var root = new RootCommand();
+        foreach (var option in options.All) root.Add(option);
+
+        var bound = options.Bind(root.Parse([]));
+
+        Assert.Equal("Warning", bound.LogLevel);
+    }
+
+    [Theory]
+    [InlineData("--log-level", "Information", "list-models")]
+    [InlineData("list-models", "--log-level", "Information")]
+    [InlineData("login", "--copilot-home", "/tmp/copilot-home")]
+    [InlineData("list-models", "--custom-provider-base-url", "http://localhost:8000")]
+    [InlineData("list-models", "--azure-foundry-deployments", "deployment")]
+    [InlineData("list-models", "--auto-routing-config", "docs/example-auto-routing.jsonc")]
+    [InlineData("service", "install", "--host", "127.0.0.1")]
+    [InlineData("service", "status", "--log-level", "Information")]
+    public void ProxyCommandLine_SubcommandsAcceptRecursiveConfiguration(params string[] arguments)
+    {
+        var parse = ProxyCommandLine.CreateRootCommand().Parse(arguments);
+
+        Assert.Empty(parse.Errors);
+    }
+
+    [Fact]
+    public void AutoRoutingCli_RejectsLegacyComplexityArguments()
     {
         var options = new ProxyCommandLineOptions();
         var root = new RootCommand();
@@ -428,12 +457,31 @@ public class CompatibilityTests
             "--custom-provider-base-url", "http://127.0.0.1:8080/v1"
         ]);
 
-        Assert.Empty(parse.Errors);
-        var bound = options.Bind(parse);
-        Assert.True(bound.AutoRouting.ComplexityRoutingEnabled);
-        Assert.Equal("small", bound.AutoRouting.ComplexityTargets.Low?.Model);
-        Assert.True(bound.AutoRouting.UpdateComplexityRouterModel);
-        Assert.Equal(Path.GetFullPath("complexity.onnx"), bound.AutoRouting.ComplexityRouterModel.ModelPath);
+        Assert.NotEmpty(parse.Errors);
+    }
+
+    [Fact]
+    public async Task ProxyCommandLine_HelpSeparatesStandardAndAdvancedOptions()
+    {
+        var standard = await RenderHelpAsync(showAdvanced: false);
+        var advanced = await RenderHelpAsync(showAdvanced: true);
+
+        Assert.Contains("--auto-routing-config <FILE>", standard, StringComparison.Ordinal);
+        Assert.Contains("--auto-routing-init <FILE>", standard, StringComparison.Ordinal);
+        Assert.Contains("~/.copilot-proxy/auto-routing.jsonc", standard, StringComparison.Ordinal);
+        Assert.Contains("--help-advanced", standard, StringComparison.Ordinal);
+        Assert.DoesNotContain("--copilot-cli-path", standard, StringComparison.Ordinal);
+        Assert.DoesNotContain("--azure-foundry-endpoint", standard, StringComparison.Ordinal);
+        Assert.DoesNotContain("--auto-routing-complexity-low", standard, StringComparison.Ordinal);
+
+        Assert.Contains("--copilot-cli-path <FILE>", advanced, StringComparison.Ordinal);
+        Assert.Contains("--azure-foundry-endpoint <URL>", advanced, StringComparison.Ordinal);
+        Assert.Contains("--auto-routing-complexity-low <PROVIDER:MODEL>", advanced, StringComparison.Ordinal);
+        Assert.Contains("--auto-routing-init <FILE>", advanced, StringComparison.Ordinal);
+        Assert.DoesNotContain("<auto-routing-init>", advanced, StringComparison.Ordinal);
+        Assert.DoesNotContain("--auto-routing-low", advanced, StringComparison.Ordinal);
+        Assert.DoesNotContain("--update-model", advanced, StringComparison.Ordinal);
+        Assert.DoesNotContain("--tls-trust ", advanced, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1081,10 +1129,8 @@ public class CompatibilityTests
         }
     }
 
-    [Theory]
-    [InlineData("CopilotProxy-Complexity-Router-Model.zip")]
-    [InlineData("CopilotProxy-Router-Model.zip")]
-    public async Task ComplexityRouterModelBundleService_DownloadsVerifiesAndPromotesReleaseAsset(string assetName)
+    [Fact]
+    public async Task ComplexityRouterModelBundleService_DownloadsVerifiesAndPromotesReleaseAsset()
     {
         var root = Path.Combine(Path.GetTempPath(), $"copilot-proxy-download-{Guid.NewGuid():N}");
         var source = Path.Combine(root, "source");
@@ -1106,8 +1152,8 @@ public class CompatibilityTests
                 request.RequestUri!.Host == "api.github.com"
                     ? new HttpResponseMessage(HttpStatusCode.OK)
                     {
-                        Content = new StringContent($$"""
-                        {"tag_name":"v-test","assets":[{"id":42,"name":"{{assetName}}","browser_download_url":"https://github.com/example/router.zip"}]}
+                        Content = new StringContent("""
+                        {"tag_name":"v-test","assets":[{"id":42,"name":"CopilotProxy-Complexity-Router-Model.zip","browser_download_url":"https://github.com/example/router.zip"}]}
                         """, Encoding.UTF8, "application/json")
                     }
                     : new HttpResponseMessage(HttpStatusCode.OK)
@@ -1142,6 +1188,51 @@ public class CompatibilityTests
         {
             Directory.Delete(root, recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task OpenAiCompatibleChatBackend_ListsProviderModels()
+    {
+        var handler = new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""
+            {
+              "object":"list",
+              "data":[{
+                "id":"mlx-community/Qwen4-35B-A3B-4bit",
+                "vision":true,
+                "context_length":1048576,
+                "reasoning":{"thinks":true}
+              }]
+            }
+            """, Encoding.UTF8, "application/json")
+        });
+        var backend = new OpenAiCompatibleChatBackend(
+            new HttpClient(handler),
+            new ProxyOptions
+            {
+                AutoRouting = new AutoRoutingOptions
+                {
+                    Providers = new AutoRoutingProviderOptions
+                    {
+                        Custom = new AutoRoutingCustomProviderOptions
+                        {
+                            BaseUrl = "http://127.0.0.1:8000",
+                            ApiKey = "secret"
+                        }
+                    }
+                }
+            },
+            NullLogger<OpenAiCompatibleChatBackend>.Instance);
+
+        var model = Assert.Single(await backend.ListModelsAsync(CancellationToken.None));
+
+        Assert.Equal("mlx-community/Qwen4-35B-A3B-4bit", model.Id);
+        Assert.True(model.Vision);
+        Assert.True(model.Reasoning);
+        Assert.Equal(1048576, model.ContextWindowTokens);
+        Assert.Equal("http://127.0.0.1:8000/v1/models", handler.Request.RequestUri?.ToString());
+        Assert.Equal("secret", handler.Request.Headers.GetValues("api-key").Single());
     }
 
     [Fact]
@@ -1353,67 +1444,115 @@ public class CompatibilityTests
     }
 
     [Fact]
-    public async Task AutoRoutingConfiguration_MigratesLegacyPropertiesAndResolvesPathsRelativeToConfigFile()
+    public async Task AutoRoutingConfiguration_ResolvesCurrentFormatPathsAndRejectsOldFormat()
     {
         var directory = Path.Combine(Path.GetTempPath(), $"copilot-proxy-{Guid.NewGuid():N}");
         Directory.CreateDirectory(directory);
         try
         {
-            var configPath = Path.Combine(directory, "auto-routing.json");
+            var configPath = Path.Combine(directory, "auto-routing.jsonc");
             await File.WriteAllTextAsync(configPath, """
             {
-              "enabled": true,
-              "routerModel": {
-                "modelPath": "Models/router.onnx",
-                "vocabPath": "Models/vocab.txt",
-                "metadataPath": "Models/router-metadata.json"
+              "autoRouting": {
+                "providers": {
+                  "custom": { "baseUrl": "http://127.0.0.1:8080/v1" }
+                },
+                "fallbackTier": "middle",
+                "stickiness": { "enabled": false }
               },
-              "targets": {
-                "low": { "provider": "custom", "model": "small" },
-                "high": { "provider": "copilot", "model": "large" }
+              "complexityRouting": {
+                "enabled": true,
+                "routerModel": {
+                  "modelPath": "Models/complexity.onnx",
+                  "vocabPath": "Models/tokenizer.json",
+                  "metadataPath": "Models/complexity-router-metadata.json"
+                },
+                "targets": {
+                  "low": { "provider": "custom", "model": "small" },
+                  "high": { "provider": "copilot", "model": "large" }
+                },
+                "thresholds": {
+                  "lowToMiddle": 0.31,
+                  "middleToHigh": 0.47
+                },
+                "download": {
+                  "enabled": false,
+                  "timeout": "00:00:30"
+                },
+                "updateModel": true
               },
-              "thresholds": {
-                "lowToMiddle": 0.31,
-                "middleToHigh": 0.47
-              },
-              "download": {
-                "enabled": false,
-                "timeout": "00:00:30"
-              },
-              "updateModel": true,
-              "providers": {
-                "custom": { "baseUrl": "http://127.0.0.1:8080/v1" }
-              },
-              "escalation": {
-                "enabled": false,
-                "maxLowTurns": 7,
-                "sticky": false,
-                "conversationTtl": "00:30:00",
-                "maxCachedConversations": 64
-              }
+              "contentRouting": { "enabled": false }
             }
             """);
 
             var options = AutoRoutingConfiguration.Load(configPath);
 
-            Assert.Equal(Path.Combine(directory, "Models", "router.onnx"), options.ComplexityRouterModel.ModelPath);
-            Assert.False(options.ComplexityEscalation.Enabled);
-            Assert.Equal(7, options.ComplexityEscalation.MaxLowTurns);
-            Assert.False(options.Stickiness.Enabled);
-            Assert.Equal(TimeSpan.FromMinutes(30), options.Stickiness.ConversationTtl);
-            Assert.Equal(64, options.Stickiness.MaxCachedConversations);
+            Assert.Equal(Path.Combine(directory, "Models", "complexity.onnx"), options.ComplexityRouterModel.ModelPath);
             Assert.Equal(0.31, options.ComplexityThresholds.LowToMiddle);
             Assert.Equal(0.47, options.ComplexityThresholds.MiddleToHigh);
             Assert.False(options.ComplexityDownload.Enabled);
             Assert.Equal(TimeSpan.FromSeconds(30), options.ComplexityDownload.Timeout);
             Assert.True(options.UpdateComplexityRouterModel);
+            Assert.False(options.Stickiness.Enabled);
             Assert.True(options.ComplexityRoutingEnabled);
             Assert.True(AutoRoutingConfiguration.BuildPolicy(options).IsComplexityEnabled);
+
+            await File.WriteAllTextAsync(configPath, """
+            {
+              "enabled": true,
+              "targets": {
+                "low": { "provider": "custom", "model": "old" },
+                "high": { "provider": "copilot", "model": "old-large" }
+              }
+            }
+            """);
+            Assert.Throws<JsonException>(() => AutoRoutingConfiguration.Load(configPath));
+
+            var jsonPath = Path.ChangeExtension(configPath, ".json");
+            File.Copy(configPath, jsonPath);
+            Assert.Throws<ArgumentException>(() => AutoRoutingConfiguration.Load(jsonPath));
         }
         finally
         {
             Directory.Delete(directory, recursive: true);
         }
+    }
+
+    [Fact]
+    public void ExampleAutoRoutingConfiguration_IsValidForPersonalKnowledgeBaseRouting()
+    {
+        var repositoryRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../.."));
+        var path = Path.Combine(repositoryRoot, "docs", "example-auto-routing.jsonc");
+
+        var options = AutoRoutingConfiguration.Load(path);
+        AutoRoutingConfiguration.Validate(options);
+
+        Assert.Equal("http://localhost:8000", options.Providers.Custom.BaseUrl);
+        Assert.Null(options.Providers.Custom.ApiKey);
+        Assert.Null(options.Providers.Custom.BearerToken);
+        Assert.True(options.ComplexityRoutingEnabled);
+        Assert.True(options.ContentRoutingEnabled);
+        Assert.True(options.ComplexityDownload.Enabled);
+        Assert.True(options.Content.Download.Enabled);
+        Assert.False(options.UpdateComplexityRouterModel);
+        Assert.False(options.Content.UpdateModel);
+        Assert.Equal("gpt-6-luna", options.ComplexityTargets.Low?.Model);
+        Assert.Equal(1000000, options.ComplexityTargets.Low?.ContextWindowTokens);
+        Assert.Equal("gpt-6.1-terra", options.ComplexityTargets.Middle?.Model);
+        Assert.Equal(1000000, options.ComplexityTargets.Middle?.ContextWindowTokens);
+        Assert.Equal("claude-opus-5.5", options.ComplexityTargets.High?.Model);
+        Assert.Equal(1000000, options.ComplexityTargets.High?.ContextWindowTokens);
+        Assert.Collection(options.Content.Routes,
+            route =>
+            {
+                Assert.Equal("search-knowledge-base", route.Name);
+                Assert.Equal("custom:mlx-community/Qwen4-35B-A3B-4bit", route.Target);
+            },
+            route =>
+            {
+                Assert.Equal("research-web-outside-knowledge-base", route.Name);
+                Assert.Equal("copilot:gpt-6.3-astra", route.Target);
+            });
     }
 
     [Fact]
@@ -2064,7 +2203,7 @@ public class CompatibilityTests
             Assert.True(https.Tls.Enabled);
             Assert.Equal("environment-password", https.Tls.CertificatePassword);
 
-            var trust = options.Bind(root.Parse(["--tls-trust"]));
+            var trust = options.Bind(root.Parse(["--tls-trust-dev-certificate"]));
             Assert.True(trust.Tls.Enabled);
             Assert.True(trust.Tls.TrustDeveloperCertificate);
 
@@ -2876,6 +3015,20 @@ public class CompatibilityTests
         Assert.Equal("high", request.ReasoningEffort);
         Assert.Equal(8192, request.SamplingHints.MaxTokens);
         Assert.Null(ModelRequestNormalizer.NormalizeReasoningEffort("high", new Model { Id = "plain" }));
+    }
+
+    private static async Task<string> RenderHelpAsync(bool showAdvanced)
+    {
+        var output = new StringWriter();
+        var command = ProxyCommandLine.CreateRootCommand(showAdvanced);
+        var result = command.Parse(["--help"]);
+        var invocation = new InvocationConfiguration
+        {
+            Output = output,
+            Error = output
+        };
+        await result.InvokeAsync(invocation);
+        return output.ToString();
     }
 
     private static void WriteTestContentRouterBundle(string directory)

@@ -543,11 +543,6 @@ public static class OpenAiResponsesEndpoint
         string? messageItemId = null)
     {
         var normalizedToolCalls = result.ToolCalls;
-        if (normalizedToolCalls.Count == 0 && ToolCallParser.TryExtract(text, out var parsedCalls, out var remainingText))
-        {
-            normalizedToolCalls = parsedCalls;
-            text = remainingText;
-        }
 
         var items = new List<object>();
         if (reasoning is { } r && !string.IsNullOrEmpty(r.Text))

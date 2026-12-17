@@ -1,0 +1,126 @@
+// Personal knowledge-base routing with a local Splash model on a MacBook M4 Max 36GB and Copilot cloud models.
+// Run Splash as an OpenAI-compatible server on http://localhost:8000.
+// CLI arguments override this file. No proxy TLS or custom-provider credentials are configured here.
+{
+  // Shared virtual model, providers, context enforcement, fallback, and stickiness.
+  "autoRouting": {
+    "virtualModel": "router",
+    "providers": {
+      "custom": {
+        "baseUrl": "http://localhost:8000"
+      }
+    },
+    "context": {
+      "enabled": true,
+      "overflowBehavior": "promote",
+      "defaultOutputReserveTokens": 4096,
+      "tokenSafetyMarginPercent": 5
+    },
+    // Used for content misses/failures and as the complexity inference fallback.
+    "fallbackTier": "middle",
+    "stickiness": {
+      "enabled": true,
+      "conversationTtl": "01:00:00",
+      "maxCachedConversations": 1024
+    }
+  },
+  // RouteLLM selects one of these Copilot models for prompts without a semantic hard match.
+  "complexityRouting": {
+    "enabled": true,
+    "routerModel": {
+      "maxSequenceLength": 512,
+      "intraOpThreads": 1
+    },
+    "targets": {
+      "low": {
+        "provider": "copilot",
+        "model": "gpt-6-luna",
+        "contextWindowTokens": 1000000
+      },
+      "middle": {
+        "provider": "copilot",
+        "model": "gpt-6.1-terra",
+        "contextWindowTokens": 1000000
+      },
+      "high": {
+        "provider": "copilot",
+        "model": "claude-opus-5.5",
+        "contextWindowTokens": 1000000
+      }
+    },
+    "thresholds": {
+      "lowToMiddle": 0.34,
+      "middleToHigh": 0.41
+    },
+    "escalation": {
+      "enabled": true,
+      "maxLowTurns": 3,
+      "maxMiddleTurns": 6,
+      "retryKeywords": [
+        "still failing",
+        "same error",
+        "didn't work",
+        "does not work",
+        "try again",
+        "wrong"
+      ]
+    },
+    // Missing model assets may be downloaded, but startup does not check for newer releases.
+    "download": {
+      "enabled": true,
+      "releaseChannel": "stable",
+      "timeout": "00:05:00"
+    },
+    "updateModel": false
+  },
+  // Semantic routes are evaluated before complexity routing; the highest clear match wins.
+  "contentRouting": {
+    "enabled": true,
+    "embeddingModel": {
+      "maxSequenceLength": 256,
+      "intraOpThreads": 1
+    },
+    "input": {
+      "recentUserMessages": 2,
+      "maxCharacters": 8000
+    },
+    "minMatchMargin": 0.03,
+    "routes": [
+      // Personal knowledge-base queries stay entirely on the local Splash-served Qwen model.
+      {
+        "name": "search-knowledge-base",
+        "target": "custom:mlx-community/Qwen4-35B-A3B-4bit",
+        "threshold": 0.72,
+        "sticky": false,
+        "contextWindowTokens": 262144,
+        "examples": [
+          "Search my personal knowledge base",
+          "What does my saved knowledge say about this?",
+          "Look up this topic in my local notes and documents",
+          "Find the relevant information in my personal documents"
+        ]
+      },
+      // Research/web requests explicitly outside saved knowledge go to Astra.
+      {
+        "name": "research-web-outside-knowledge-base",
+        "target": "copilot:gpt-6.3-astra",
+        "threshold": 0.72,
+        "sticky": false,
+        "contextWindowTokens": 819200,
+        "examples": [
+          "Research this topic on the web because it is not in my knowledge base",
+          "Find current external sources and up-to-date information",
+          "Investigate recent news and public research outside my saved documents",
+          "Search the web for information that is not in my personal knowledge base"
+        ]
+      }
+    ],
+    // Download the embedding model if missing, without checking for updates on startup.
+    "download": {
+      "enabled": true,
+      "releaseChannel": "stable",
+      "timeout": "00:05:00"
+    },
+    "updateModel": false
+  }
+}

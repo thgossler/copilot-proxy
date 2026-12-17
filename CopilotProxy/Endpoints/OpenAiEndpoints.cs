@@ -356,11 +356,6 @@ public static class OpenAiEndpoints
         var result = await backend.ChatAsync(chatRequest, null, null, null, ct);
         var toolCalls = ToOpenAiToolCalls(result.ToolCalls);
         var content = string.IsNullOrEmpty(result.Content) ? null : result.Content;
-        if (toolCalls.Count == 0 && TryExtractToolCalls(result.Content, out var parsed))
-        {
-            toolCalls = parsed;
-            content = null;
-        }
 
         var hasToolCalls = toolCalls.Count > 0;
         var response = new OpenAiChatCompletionResponse
@@ -578,18 +573,6 @@ public static class OpenAiEndpoints
                 Arguments = t.ArgumentsJson
             }
         }).ToList();
-    }
-
-    private static bool TryExtractToolCalls(string content, out List<OpenAiToolCall> toolCalls)
-    {
-        if (!ToolCallParser.TryExtract(content, out var parsedCalls, out _))
-        {
-            toolCalls = new List<OpenAiToolCall>();
-            return false;
-        }
-
-        toolCalls = ToOpenAiToolCalls(parsedCalls);
-        return toolCalls.Count > 0;
     }
 
     private static async Task EnsureModelExistsOrThrow(ModelCatalog catalog, string? requestedModel, CancellationToken ct)

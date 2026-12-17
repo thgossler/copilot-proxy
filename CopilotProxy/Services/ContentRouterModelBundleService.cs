@@ -14,7 +14,6 @@ public sealed class ContentRouterModelBundleService
     public const string DefaultGitHubRepository = "thgossler/copilot-proxy";
     public const string ReleaseAssetName = "CopilotProxy-Content-Router-Model.zip";
     public const string MetadataFileName = "content-router-metadata.json";
-    public const string LegacyMetadataFileName = "router-metadata.json";
 
     private static readonly HashSet<string> ApprovedDownloadHosts = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -258,7 +257,7 @@ public sealed class ContentRouterModelBundleService
         {
             "model_quantized.onnx", "vocab.txt", "tokenizer.json", "tokenizer_config.json",
             "special_tokens_map.json", "config.json", "pooling_config.json", "LICENSE",
-            MetadataFileName, LegacyMetadataFileName, "SHA256SUMS"
+            MetadataFileName, "SHA256SUMS"
         };
         using var archive = ZipFile.OpenRead(archivePath);
         foreach (var entry in archive.Entries)
@@ -347,13 +346,8 @@ public sealed class ContentRouterModelBundleService
 
     private static string? ResolveMetadataPath(string directory)
     {
-        var canonicalPath = Path.Combine(directory, MetadataFileName);
-        if (File.Exists(canonicalPath))
-        {
-            return canonicalPath;
-        }
-        var legacyPath = Path.Combine(directory, LegacyMetadataFileName);
-        return File.Exists(legacyPath) ? legacyPath : null;
+        var path = Path.Combine(directory, MetadataFileName);
+        return File.Exists(path) ? path : null;
     }
 
     private string GetUserCacheDirectory()

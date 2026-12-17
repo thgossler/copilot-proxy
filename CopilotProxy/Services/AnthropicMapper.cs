@@ -436,11 +436,6 @@ public static class AnthropicMapper
         var content = new List<AnthropicContentBlock>();
         var responseText = result.Content;
         var toolCalls = result.ToolCalls;
-        if (toolCalls.Count == 0 && ToolCallParser.TryExtract(responseText, out var parsedCalls, out var remainingText))
-        {
-            toolCalls = parsedCalls;
-            responseText = remainingText;
-        }
 
         if (emitThinking && !string.IsNullOrEmpty(result.ReasoningContent))
         {

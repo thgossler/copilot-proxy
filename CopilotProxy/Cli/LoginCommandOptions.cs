@@ -10,22 +10,22 @@ namespace CopilotProxy.Cli;
 /// </summary>
 internal sealed class LoginCommandOptions
 {
-    public Option<bool> DeviceCode { get; } = new("device-code", ["--device-code"])
+    public Option<bool> DeviceCode { get; } = new("--device-code")
     {
         Description = "Use the OAuth device-code flow."
     };
 
-    public Option<bool> WebFlow { get; } = new("web-flow", ["--web-flow"])
+    public Option<bool> WebFlow { get; } = new("--web-flow")
     {
         Description = "Force the browser/web OAuth flow."
     };
 
-    public Option<bool> WithToken { get; } = new("with-token", ["--with-token"])
+    public Option<bool> WithToken { get; } = new("--with-token")
     {
         Description = "Read an authentication token from standard input."
     };
 
-    public Option<bool> Force { get; } = new("force", ["--force"])
+    public Option<bool> Force { get; } = new("--force")
     {
         Description = "Force account and authentication-provider selection again."
     };

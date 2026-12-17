@@ -2,18 +2,20 @@
 
 ## Server options
 
-| Option        |       Default | Description                                  |
-| ------------- | ------------: | -------------------------------------------- |
-| `--host`       |   `127.0.0.1` | Interface to bind. Keep loopback for local-only use. |
-| `--port`       |       `31415` | HTTP or HTTPS port.                          |
-| `--model`      |          none | Default model when a client omits one.       |
+The default log threshold is `Warning`, so normal startup and one-shot commands do not emit informational log lines. Use `--log-level Information` (or another supported level) to enable detailed output. Console entries use one physical line with a local timestamp including milliseconds and the managed thread ID, for example `2026-12-17 01:01:09.270 [1] INFO:`. The uppercase severity token is colorized on interactive terminals; redirected output remains ANSI-free. Exception text and other embedded line breaks are escaped so each event remains one line.
+
+| Option    |     Default | Description                                        |
+| --------- | ----------: | -------------------------------------------------- |
+| `--host`  | `127.0.0.1` | Interface to bind. Keep loopback for local-only use. |
+| `--port`  |     `31415` | HTTP or HTTPS port.                                |
+| `--model` |        none | Default model when a client omits one.             |
 
 Port `31415` is easy to remember from the opening digits of pi and avoids the
 widely used Ollama port `11434`. It is not collision-proof: another local
 process may still use it, in which case pass `--port <port>` explicitly.
 | `--access-key` |          none | Optional shared key required for `/v1` requests. |
-| `--https`, `--tls` |     `false` | Replace the HTTP listener with HTTPS.       |
-| `--tls-trust` |         `false` | Create/trust the standard .NET dev certificate. |
+| `--https` |     `false` | Replace the HTTP listener with HTTPS.       |
+| `--tls-trust-dev-certificate` |         `false` | Create/trust the standard .NET dev certificate. |
 | `--log-level`  | `Information` | Proxy logging level.                         |
 
 `COPILOT_PROXY_ACCESS_KEY` supplies the default access key without putting the
@@ -93,8 +95,8 @@ updating the environment variable and restarting the process.
 ## TLS options
 
 ```text
---https | --tls
---tls-trust | --tls-trust-dev-certificate
+--https
+--tls-trust-dev-certificate
 --tls-certificate-path <server.pfx|server.pem>
 --tls-certificate-key-path <server.key>
 --tls-certificate-password <secret>
@@ -115,7 +117,7 @@ persist it in that store for reuse. For an opt-in setup that creates and trusts
 the standard development certificate during startup, use:
 
 ```bash
-dotnet run --project CopilotProxy -- --host localhost --https --tls-trust
+dotnet run --project CopilotProxy -- --host localhost --https --tls-trust-dev-certificate
 ```
 
 This runs `dotnet dev-certs https --trust`, may display a one-time operating
@@ -123,7 +125,7 @@ system trust prompt, and requires the .NET SDK. It requires `--host localhost`
 so the selected identity remains compatible across supported .NET developer-
 certificate versions. Trusting a certificate changes the current user's OS trust
 store, so plain `--https` never performs that action automatically. Without
-`--tls-trust`, a proxy-generated fallback remains self-signed and can be
+`--tls-trust-dev-certificate`, a proxy-generated fallback remains self-signed and can be
 rejected by browsers or strict clients until explicitly trusted. Use a
 CA-issued certificate for public or production access.
 
@@ -315,7 +317,7 @@ Supported options:
 
 Outside auto-routing, the Custom Provider configuration is applied to every Copilot SDK session through the runtime's named provider API.
 
-When `--auto-routing-complexity` contains one or more `custom:<model>` complexity targets, the same base URL, credential, and header options configure the direct OpenAI-compatible connection for those targets. The previous `--auto-routing` spelling remains supported as a compatibility alias. They are not installed as a process-wide provider configuration on Copilot sessions. The model target prefix is `custom:`, not `openai:`, to distinguish a custom endpoint from the OpenAI wire protocol it uses.
+When `--auto-routing-complexity` contains one or more `custom:<model>` complexity targets, the same base URL, credential, and header options configure the direct OpenAI-compatible connection for those targets. They are not installed as a process-wide provider configuration on Copilot sessions. The model target prefix is `custom:`, not `openai:`, to distinguish a custom endpoint from the OpenAI wire protocol it uses.
 
 The connection values can come from `COPILOT_PROXY_CUSTOM_BASE_URL`, `COPILOT_PROXY_CUSTOM_API_KEY`, or `COPILOT_PROXY_CUSTOM_BEARER_TOKEN`; explicit CLI options take precedence. See [Local Complexity-Based Auto-Routing](auto-routing.md) for complete examples and context-window behavior.
 

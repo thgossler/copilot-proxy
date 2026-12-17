@@ -231,7 +231,7 @@ internal static class TlsCertificateProvider
         if (!string.Equals(options.Host.Trim('[', ']'), "localhost", StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException(
-                "--tls-trust requires --host localhost because that name is guaranteed across supported .NET developer certificates.");
+                "--tls-trust-dev-certificate requires --host localhost because that name is guaranteed across supported .NET developer certificates.");
         }
 
         if (!string.IsNullOrWhiteSpace(tls.CertificatePath) ||
@@ -240,7 +240,7 @@ internal static class TlsCertificateProvider
             tls.CertificateSubjectAlternativeNames.Length > 0)
         {
             throw new InvalidOperationException(
-                "--tls-trust cannot be combined with a certificate file, key, thumbprint, or custom SAN.");
+                "--tls-trust-dev-certificate cannot be combined with a certificate file, key, thumbprint, or custom SAN.");
         }
     }
 

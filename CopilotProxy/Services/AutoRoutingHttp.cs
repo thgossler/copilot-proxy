@@ -58,9 +58,8 @@ public static class AutoRoutingHttp
         response.Headers["X-Proxy-Routed-Tier"] = decision.Tier?.ToString().ToLowerInvariant() ?? "content";
         response.Headers["X-Proxy-Routed-Model"] = decision.Target.Model;
         response.Headers["X-Proxy-Route-Reason"] = decision.Reason;
-        var complexityScore = decision.StrongWinRate?.ToString("R", System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
-        response.Headers["X-Proxy-Complexity-Score"] = complexityScore;
-        response.Headers["X-Proxy-Difficulty-Score"] = complexityScore;
+        response.Headers["X-Proxy-Complexity-Score"] =
+            decision.StrongWinRate?.ToString("R", System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
         response.Headers["X-Proxy-Content-Route"] = decision.ContentRoute ?? string.Empty;
         response.Headers["X-Proxy-Content-Similarity"] = decision.ContentSimilarity?.ToString("R", System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
         response.Headers["X-Proxy-Router-Latency-Ms"] = decision.RouterLatency.TotalMilliseconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);

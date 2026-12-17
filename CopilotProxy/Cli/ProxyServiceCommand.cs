@@ -143,9 +143,10 @@ internal static class ProxyServiceCommand
     }
 
     private static Option<string> CreateConfigurationOption() =>
-        new("config", ["--config"])
+        new("--config")
         {
             Description = "Protected service options file.",
+            HelpName = "FILE",
             DefaultValueFactory = _ => ProxyServicePaths.ConfigurationPath
         };
 }

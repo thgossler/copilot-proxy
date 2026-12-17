@@ -11,7 +11,7 @@ public sealed class ProxyOptions
     public int Port { get; set; } = 31415;
     public string? DefaultModel { get; set; }
     public string? AccessKey { get; set; }
-    public string LogLevel { get; set; } = "Information";
+    public string LogLevel { get; set; } = "Warning";
     public TlsOptions Tls { get; set; } = new();
     public ProxyServiceOptions Service { get; set; } = new();
     public CopilotOptions Copilot { get; set; } = new();
@@ -167,6 +167,33 @@ public sealed class AutoRoutingDownloadOptions
     public TimeSpan Timeout { get; set; } = TimeSpan.FromMinutes(5);
     public string? GitHubRepository { get; set; }
     public string? CacheDirectory { get; set; }
+}
+
+public sealed class AutoRoutingConfigurationFile
+{
+    public AutoRoutingCommonOptions AutoRouting { get; set; } = new();
+    public AutoRoutingComplexityRoutingOptions ComplexityRouting { get; set; } = new();
+    public AutoRoutingContentOptions ContentRouting { get; set; } = new();
+}
+
+public sealed class AutoRoutingCommonOptions
+{
+    public string VirtualModel { get; set; } = AutoRoutingConfiguration.DefaultVirtualModel;
+    public AutoRoutingProviderOptions Providers { get; set; } = new();
+    public AutoRoutingContextOptions Context { get; set; } = new();
+    public string FallbackTier { get; set; } = "middle";
+    public AutoRoutingStickinessOptions Stickiness { get; set; } = new();
+}
+
+public sealed class AutoRoutingComplexityRoutingOptions
+{
+    public bool? Enabled { get; set; }
+    public AutoRoutingComplexityRouterModelOptions RouterModel { get; set; } = new();
+    public AutoRoutingComplexityTargetsOptions Targets { get; set; } = new();
+    public AutoRoutingComplexityThresholdOptions Thresholds { get; set; } = new();
+    public AutoRoutingComplexityEscalationOptions Escalation { get; set; } = new();
+    public AutoRoutingDownloadOptions Download { get; set; } = new();
+    public bool UpdateModel { get; set; }
 }
 
 public sealed class ProxyServiceOptions

@@ -79,18 +79,6 @@ jobs:
             special_tokens_map.json tokenizer.json tokenizer_config.json \
             complexity-router-metadata.json SHA256SUMS)
 
-          legacy_complexity_dir="$(mktemp -d)"
-          cp Models/ComplexityRouter/complexity-router-metadata.json "$legacy_complexity_dir/router-metadata.json"
-          sed 's/  complexity-router-metadata.json$/  router-metadata.json/' \
-            Models/ComplexityRouter/SHA256SUMS > "$legacy_complexity_dir/SHA256SUMS"
-          cp "$GITHUB_WORKSPACE/CopilotProxy-Complexity-Router-Model.zip" \
-            "$GITHUB_WORKSPACE/CopilotProxy-Router-Model.zip"
-          zip -qd "$GITHUB_WORKSPACE/CopilotProxy-Router-Model.zip" \
-            complexity-router-metadata.json SHA256SUMS
-          (cd "$legacy_complexity_dir" && zip -q "$GITHUB_WORKSPACE/CopilotProxy-Router-Model.zip" \
-            router-metadata.json SHA256SUMS)
-          rm -rf "$legacy_complexity_dir"
-
           (cd Models/ContentRouter && sha256sum --check SHA256SUMS)
           (cd Models/ContentRouter && zip -q "$GITHUB_WORKSPACE/CopilotProxy-Content-Router-Model.zip" \
             config.json LICENSE model_quantized.onnx pooling_config.json vocab.txt \
@@ -103,7 +91,6 @@ jobs:
           name: auto-routing-models
           path: |
             CopilotProxy-Complexity-Router-Model.zip
-            CopilotProxy-Router-Model.zip
             CopilotProxy-Content-Router-Model.zip
           if-no-files-found: error
 

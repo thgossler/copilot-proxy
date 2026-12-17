@@ -4,7 +4,6 @@
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 
 namespace CopilotProxy.Services;
 
@@ -57,7 +56,8 @@ public static class AutoRoutingConfiguration
     {
         PropertyNameCaseInsensitive = true,
         ReadCommentHandling = JsonCommentHandling.Skip,
-        AllowTrailingCommas = true
+        AllowTrailingCommas = true,
+        UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow
     };
 
     public static AutoRoutingOptions Load(
@@ -68,23 +68,34 @@ public static class AutoRoutingConfiguration
         if (!string.IsNullOrWhiteSpace(configurationPath))
         {
             var fullPath = PlatformPath.GetFullPath(configurationPath);
+            EnsureJsoncExtension(fullPath, nameof(configurationPath));
             if (!File.Exists(fullPath))
             {
                 throw new ArgumentException($"Auto-routing configuration file '{fullPath}' was not found.", nameof(configurationPath));
             }
 
             using var stream = File.OpenRead(fullPath);
-            var jsonRoot = JsonNode.Parse(
-                stream,
-                documentOptions: new JsonDocumentOptions
-                {
-                    CommentHandling = JsonCommentHandling.Skip,
-                    AllowTrailingCommas = true
-                }) as JsonObject
-                ?? throw new ArgumentException($"Auto-routing configuration file '{fullPath}' must contain a JSON object.", nameof(configurationPath));
-            MigrateLegacyComplexityProperties(jsonRoot);
-            options = jsonRoot.Deserialize<AutoRoutingOptions>(JsonOptions)
+            var configuration = JsonSerializer.Deserialize<AutoRoutingConfigurationFile>(stream, JsonOptions)
                 ?? throw new ArgumentException($"Auto-routing configuration file '{fullPath}' is empty.", nameof(configurationPath));
+            options = new AutoRoutingOptions
+            {
+                VirtualModel = configuration.AutoRouting.VirtualModel,
+                Providers = configuration.AutoRouting.Providers,
+                Context = configuration.AutoRouting.Context,
+                FallbackTier = configuration.AutoRouting.FallbackTier,
+                Stickiness = configuration.AutoRouting.Stickiness,
+                Complexity = new AutoRoutingComplexityOptions
+                {
+                    Enabled = configuration.ComplexityRouting.Enabled
+                },
+                ComplexityRouterModel = configuration.ComplexityRouting.RouterModel,
+                ComplexityTargets = configuration.ComplexityRouting.Targets,
+                ComplexityThresholds = configuration.ComplexityRouting.Thresholds,
+                ComplexityEscalation = configuration.ComplexityRouting.Escalation,
+                ComplexityDownload = configuration.ComplexityRouting.Download,
+                UpdateComplexityRouterModel = configuration.ComplexityRouting.UpdateModel,
+                Content = configuration.ContentRouting
+            };
             options.ConfigurationPath = fullPath;
             ResolveRelativePaths(options, Path.GetDirectoryName(fullPath) ?? AppContext.BaseDirectory);
         }
@@ -170,6 +181,48 @@ public static class AutoRoutingConfiguration
         var policy = BuildPolicy(options);
         return options.ComplexityRoutingEnabled && policy.HasDistinctComplexityTargets ||
             options.ContentRoutingEnabled && policy.HasFallbackTarget && options.Content.Routes.Count > 0;
+    }
+
+    public static IReadOnlyList<AutoRoutingConfiguredTarget> GetConfiguredTargets(AutoRoutingOptions options)
+    {
+        var policy = BuildPolicy(options);
+        var targets = new List<AutoRoutingConfiguredTarget>();
+        if (options.ComplexityRoutingEnabled)
+        {
+            targets.AddRange(policy.ComplexityTargets);
+        }
+        if (options.ContentRoutingEnabled)
+        {
+            var fallback = policy.FindComplexityTarget(policy.FallbackTier);
+            if (fallback != null)
+            {
+                targets.Add(fallback);
+            }
+            foreach (var route in options.Content.Routes)
+            {
+                var parsed = ParseTarget(route.Target, $"content route '{route.Name}'");
+                targets.Add(new AutoRoutingConfiguredTarget(
+                    null,
+                    parsed.Provider.Equals("custom", StringComparison.OrdinalIgnoreCase)
+                        ? AutoRoutingProvider.Custom
+                        : AutoRoutingProvider.Copilot,
+                    parsed.Model,
+                    route.ContextWindowTokens));
+            }
+        }
+        return targets
+            .GroupBy(target => (target.Provider, target.Model), new TargetIdentityComparer())
+            .Select(group => group.First())
+            .ToArray();
+    }
+
+    private sealed class TargetIdentityComparer : IEqualityComparer<(AutoRoutingProvider Provider, string Model)>
+    {
+        public bool Equals((AutoRoutingProvider Provider, string Model) x, (AutoRoutingProvider Provider, string Model) y) =>
+            x.Provider == y.Provider && string.Equals(x.Model, y.Model, StringComparison.OrdinalIgnoreCase);
+
+        public int GetHashCode((AutoRoutingProvider Provider, string Model) value) =>
+            HashCode.Combine(value.Provider, value.Model.ToLowerInvariant());
     }
 
     private static bool RouteUsesProvider(AutoRoutingContentRouteOptions route, string provider)
@@ -260,6 +313,7 @@ public static class AutoRoutingConfiguration
     {
         ArgumentNullException.ThrowIfNull(options);
         var fullPath = PlatformPath.GetFullPath(path);
+        EnsureJsoncExtension(fullPath, nameof(path));
         var directory = Path.GetDirectoryName(fullPath);
         if (!string.IsNullOrWhiteSpace(directory))
         {
@@ -271,14 +325,58 @@ public static class AutoRoutingConfiguration
             throw new InvalidOperationException($"Auto-routing configuration file '{fullPath}' already exists.");
         }
 
-        var json = JsonSerializer.Serialize(options, new JsonSerializerOptions(JsonOptions)
+        var configuration = new AutoRoutingConfigurationFile
+        {
+            AutoRouting = new AutoRoutingCommonOptions
+            {
+                VirtualModel = options.VirtualModel,
+                Providers = options.Providers,
+                Context = options.Context,
+                FallbackTier = options.FallbackTier,
+                Stickiness = options.Stickiness
+            },
+            ComplexityRouting = new AutoRoutingComplexityRoutingOptions
+            {
+                Enabled = options.Complexity.Enabled,
+                RouterModel = options.ComplexityRouterModel,
+                Targets = options.ComplexityTargets,
+                Thresholds = options.ComplexityThresholds,
+                Escalation = options.ComplexityEscalation,
+                Download = options.ComplexityDownload,
+                UpdateModel = options.UpdateComplexityRouterModel
+            },
+            ContentRouting = options.Content
+        };
+        var json = JsonSerializer.Serialize(configuration, new JsonSerializerOptions(JsonOptions)
         {
             WriteIndented = true
         });
-        File.WriteAllText(fullPath, json + Environment.NewLine);
+        File.WriteAllText(fullPath, AddGeneratedComments(json) + Environment.NewLine);
         SetOwnerOnlyPermissions(fullPath);
         options.ConfigurationPath = fullPath;
         Console.Error.WriteLine($"Created auto-routing configuration at '{fullPath}'.");
+    }
+
+    private static void EnsureJsoncExtension(string path, string parameterName)
+    {
+        if (!string.Equals(Path.GetExtension(path), ".jsonc", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("Auto-routing configuration files must use the .jsonc extension.", parameterName);
+        }
+    }
+
+    private static string AddGeneratedComments(string json)
+    {
+        return "// Copilot Proxy auto-routing configuration (JSON with comments).\n" +
+            "// CLI values override this file. Keep provider credentials in environment variables.\n" +
+            json
+                .Replace("\n  \"autoRouting\":", "\n  // Shared virtual model, providers, context enforcement, fallback, and stickiness.\n  \"autoRouting\":", StringComparison.Ordinal)
+                .Replace("\n  \"complexityRouting\":", "\n  // RouteLLM complexity tiers, thresholds, escalation, model, and downloads.\n  \"complexityRouting\":", StringComparison.Ordinal)
+                .Replace("\n  \"contentRouting\":", "\n  // Local embedding routes. Each exact target must have at least two examples.\n  \"contentRouting\":", StringComparison.Ordinal)
+                .Replace("\n    \"fallbackTier\":", "\n    // Used when content routing misses/fails, and as the complexity inference fallback.\n    \"fallbackTier\":", StringComparison.Ordinal)
+                .Replace("\n    \"download\":", "\n    // Downloads missing model assets; updateModel remains separate and opt-in.\n    \"download\":", StringComparison.Ordinal)
+                .Replace("\n    \"updateModel\":", "\n    // false means use existing/downloaded assets without checking for a newer release.\n    \"updateModel\":", StringComparison.Ordinal)
+                .Replace("\n    \"routes\":", "\n    // Highest similarity wins only when its threshold and ambiguity margin are satisfied.\n    \"routes\":", StringComparison.Ordinal);
     }
 
     private static void ValidateContentRouting(AutoRoutingOptions options, AutoRoutingPolicy policy)
@@ -338,110 +436,6 @@ public static class AutoRoutingConfiguration
                 throw new ArgumentException($"Content route '{route.Name}' examples must be unique.", nameof(options));
             }
         }
-    }
-
-    private static void MigrateLegacyComplexityProperties(JsonObject root)
-    {
-        MoveLegacyProperty(root, "routerModel", "complexityRouterModel");
-        MoveLegacyProperty(root, "targets", "complexityTargets");
-        MoveLegacyProperty(root, "thresholds", "complexityThresholds");
-        MoveLegacyProperty(root, "download", "complexityDownload");
-        MoveLegacyProperty(root, "updateModel", "updateComplexityRouterModel");
-        MigrateLegacyEscalationProperties(root);
-
-        if (TryTakeProperty(root, "enabled", out var legacyEnabled))
-        {
-            if (!TryFindProperty(root, "complexity", out var complexityName, out var complexityNode) ||
-                complexityNode is not JsonObject complexity)
-            {
-                complexityName = "complexity";
-                complexity = [];
-                root[complexityName] = complexity;
-            }
-            if (!TryFindProperty(complexity, "enabled", out _, out _))
-            {
-                complexity["enabled"] = legacyEnabled;
-            }
-        }
-    }
-
-    private static void MigrateLegacyEscalationProperties(JsonObject root)
-    {
-        if (!TryTakeProperty(root, "escalation", out var legacyNode) || legacyNode is not JsonObject legacy)
-        {
-            return;
-        }
-
-        if (!TryFindProperty(root, "complexityEscalation", out _, out _))
-        {
-            JsonObject complexityEscalation = [];
-            CopyProperty(legacy, "enabled", complexityEscalation, "enabled");
-            CopyProperty(legacy, "maxLowTurns", complexityEscalation, "maxLowTurns");
-            CopyProperty(legacy, "maxMiddleTurns", complexityEscalation, "maxMiddleTurns");
-            CopyProperty(legacy, "retryKeywords", complexityEscalation, "retryKeywords");
-            root["complexityEscalation"] = complexityEscalation;
-        }
-
-        if (!TryFindProperty(root, "stickiness", out _, out _))
-        {
-            JsonObject stickiness = [];
-            CopyProperty(legacy, "sticky", stickiness, "enabled");
-            CopyProperty(legacy, "conversationTtl", stickiness, "conversationTtl");
-            CopyProperty(legacy, "maxCachedConversations", stickiness, "maxCachedConversations");
-            root["stickiness"] = stickiness;
-        }
-    }
-
-    private static void CopyProperty(
-        JsonObject source,
-        string sourceName,
-        JsonObject destination,
-        string destinationName)
-    {
-        if (TryFindProperty(source, sourceName, out _, out var value))
-        {
-            destination[destinationName] = value?.DeepClone();
-        }
-    }
-
-    private static void MoveLegacyProperty(JsonObject root, string legacyName, string canonicalName)
-    {
-        if (!TryTakeProperty(root, legacyName, out var value) ||
-            TryFindProperty(root, canonicalName, out _, out _))
-        {
-            return;
-        }
-        root[canonicalName] = value;
-    }
-
-    private static bool TryTakeProperty(JsonObject node, string propertyName, out JsonNode? value)
-    {
-        if (!TryFindProperty(node, propertyName, out var actualName, out value))
-        {
-            return false;
-        }
-        node.Remove(actualName);
-        return true;
-    }
-
-    private static bool TryFindProperty(
-        JsonObject node,
-        string propertyName,
-        out string actualName,
-        out JsonNode? value)
-    {
-        foreach (var property in node)
-        {
-            if (string.Equals(property.Key, propertyName, StringComparison.OrdinalIgnoreCase))
-            {
-                actualName = property.Key;
-                value = property.Value;
-                return true;
-            }
-        }
-        actualName = string.Empty;
-        value = null;
-        return false;
     }
 
     private static void AddTarget(

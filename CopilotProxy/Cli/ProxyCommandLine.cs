@@ -14,6 +14,12 @@ internal static class ProxyCommandLine
 {
     public static async Task<int> InvokeAsync(string[] args)
     {
+        if (args.Contains("--help-advanced", StringComparer.Ordinal))
+        {
+            var advancedRoot = CreateRootCommand(showAdvanced: true);
+            return await advancedRoot.Parse(["--help"], new ParserConfiguration()).InvokeAsync();
+        }
+
         var root = CreateRootCommand();
         var parseResult = root.Parse(args, new ParserConfiguration());
         using var cancellation = new CancellationTokenSource();
@@ -38,7 +44,7 @@ internal static class ProxyCommandLine
         }
     }
 
-    public static RootCommand CreateRootCommand()
+    public static RootCommand CreateRootCommand(bool showAdvanced = false)
     {
         var options = new ProxyCommandLineOptions();
         var root = new RootCommand("GitHub Copilot proxy with OpenAI- and Anthropic-compatible endpoints");
@@ -47,6 +53,7 @@ internal static class ProxyCommandLine
         {
             root.Add(option);
         }
+        options.ConfigureAdvancedVisibility(showAdvanced);
 
         root.SetAction(async (parseResult, cancellationToken) =>
         {
@@ -77,7 +84,7 @@ internal static class ProxyCommandLine
     {
         var command = new Command(
             "list-models",
-            "List models available via the Microsoft Copilot SDK and exit.");
+            "List models from all configured providers and exit.");
         command.SetAction(async (parseResult, cancellationToken) =>
         {
             await CopilotCliCommands.PrintModelsAsync(options.Bind(parseResult), cancellationToken);

@@ -43,7 +43,7 @@ internal static class ProxyHost
                 ? "It was saved to the current user's certificate store and will be reused."
                 : "It could not be persisted and a new certificate will be generated on the next start.";
             logger.LogWarning(
-                "HTTPS is using a generated self-signed certificate. Clients must explicitly trust it; for local loopback HTTPS use --tls-trust. {Persistence}",
+                "HTTPS is using a generated self-signed certificate. Clients must explicitly trust it; for local loopback HTTPS use --tls-trust-dev-certificate. {Persistence}",
                 persistence);
         }
 
@@ -222,7 +222,9 @@ internal static class ProxyHost
     {
         var builder = WebApplication.CreateBuilder();
         builder.Logging.ClearProviders();
-        builder.Logging.AddSimpleConsole();
+        builder.Logging
+            .AddConsole(options => options.FormatterName = ProxyConsoleFormatter.FormatterName)
+            .AddConsoleFormatter<ProxyConsoleFormatter, Microsoft.Extensions.Logging.Console.ConsoleFormatterOptions>();
         builder.Logging.SetMinimumLevel(LogLevelParser.Parse(options.LogLevel));
         if (tlsCertificate != null)
         {
@@ -265,7 +267,6 @@ internal static class ProxyHost
                     "x-proxy-routed-model",
                     "x-proxy-route-reason",
                     "x-proxy-complexity-score",
-                    "x-proxy-difficulty-score",
                     "x-proxy-content-route",
                     "x-proxy-content-similarity",
                     "x-proxy-content-latency-ms",

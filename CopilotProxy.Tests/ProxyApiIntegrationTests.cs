@@ -104,7 +104,7 @@ public class ProxyApiIntegrationTests
         Assert.Equal("low", response.Headers.GetValues("X-Proxy-Routed-Tier").Single());
         Assert.Equal("local-small", response.Headers.GetValues("X-Proxy-Routed-Model").Single());
         Assert.Equal("0.1", response.Headers.GetValues("X-Proxy-Complexity-Score").Single());
-        Assert.Equal("0.1", response.Headers.GetValues("X-Proxy-Difficulty-Score").Single());
+        Assert.False(response.Headers.Contains("X-Proxy-Difficulty-Score"));
         Assert.Equal("local-small", Assert.Single(local.Requests).Model);
     }
 
@@ -1573,6 +1573,9 @@ public class ProxyApiIntegrationTests
     private sealed class FakeOpenAiCompatibleBackend : IOpenAiCompatibleChatBackend
     {
         public List<CopilotChatRequest> Requests { get; } = [];
+
+        public Task<IReadOnlyList<OpenAiCompatibleProviderModel>> ListModelsAsync(CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<OpenAiCompatibleProviderModel>>([]);
 
         public Task<CopilotChatResult> ChatAsync(
             CopilotChatRequest request,

@@ -13,7 +13,7 @@ The model name `router` is intentionally distinct from the GitHub Copilot SDK mo
 Both ONNX components are independently opt-in. The supported activation modes are:
 
 - **No routing:** no `--auto-routing-complexity` and no `--auto-routing-content`; behavior is unchanged.
-- **Complexity-only:** `--auto-routing-complexity` loads RouteLLM and uses tier targets. The previous `--auto-routing` spelling remains as a compatibility alias.
+- **Complexity-only:** `--auto-routing-complexity` loads RouteLLM and uses tier targets.
 - **Content-only:** `--auto-routing-content` loads MiniLM and uses exact semantic targets, with the configured `fallbackTier` for misses and failures.
 - **Combined:** both flags are enabled; a confident semantic match wins first, otherwise existing sticky/escalation/complexity behavior continues.
 
@@ -188,7 +188,7 @@ Supported options are:
 --custom-provider-api-key <secret>
 --custom-provider-bearer-token <secret>
 --custom-provider-header KEY=VALUE
---auto-routing-init [path]
+--auto-routing-init [FILE]
 --auto-routing-complexity-threshold-low-middle <0..1>
 --auto-routing-complexity-threshold-middle-high <0..1>
 --auto-routing-fallback middle|high|low
@@ -207,7 +207,7 @@ Supported options are:
 
 Targets use an explicit provider-qualified form such as `copilot:<model-id>` or `custom:<model-id>`. This avoids guessing a provider from arbitrary model-name prefixes.
 
-The earlier generic complexity switches remain supported as compatibility aliases: `--auto-routing`, `--auto-routing-low`, `--auto-routing-middle`, `--auto-routing-high`, the matching `--auto-routing-*-context-tokens` and `--auto-routing-threshold-*` forms, `--auto-routing-model-path`, `--auto-routing-vocab-path`, `--auto-routing-metadata-path`, and `--update-model`. New scripts should use the explicit complexity names listed above.
+Use `--help` for the standard options used in normal startup, including `--auto-routing-init <FILE>`. When the optional path is omitted, `--auto-routing-init` writes `~/.copilot-proxy/auto-routing.jsonc`. Use `--help-advanced` for the full option catalog, including content/complexity enablement and tuning, model paths and updates, Copilot runtime controls, Azure Foundry controls, and log-level controls. Help renders option names with their `--` prefix and value placeholders describe the value type rather than repeating the option name.
 
 Auto-routing uses `--custom-provider-base-url`, `--custom-provider-api-key`, `--custom-provider-bearer-token`, and `--custom-provider-header` for the `custom:` provider. With auto-routing enabled, these connection values configure direct custom-target dispatch and are not installed as a process-wide provider configuration on Copilot sessions. `COPILOT_PROXY_CUSTOM_BASE_URL`, `COPILOT_PROXY_CUSTOM_API_KEY`, and `COPILOT_PROXY_CUSTOM_BEARER_TOKEN` provide environment-backed equivalents. Outside auto-routing, the options configure every Copilot SDK session through the Custom Provider.
 
@@ -215,9 +215,67 @@ Auto-routing uses `--custom-provider-base-url`, `--custom-provider-api-key`, `--
 
 `--auto-routing-config <path>` reads an explicit file. Without an explicit path, the proxy does not create a file merely because the application starts.
 
-The executable creates `~/.copilot-proxy/auto-routing.json` only when the user runs `--auto-routing-init` without a path, or writes to the supplied path when one is provided. Service installation can persist the equivalent policy in its existing protected service configuration. Ordinary startup never creates the file. A creation notice is written to stderr and includes the absolute path and permissions.
+The executable creates `~/.copilot-proxy/auto-routing.jsonc` only when the user runs `--auto-routing-init` without a path, or writes to the supplied `.jsonc` path when one is provided. Routing config paths ending in `.json` are rejected. Service installation can persist the equivalent policy in its existing protected service configuration. Ordinary startup never creates the file. A creation notice is written to stderr and includes the absolute path and permissions.
 
-The generated file uses restrictive permissions consistent with the existing service configuration store. API keys should be supplied through environment-variable references where possible and must never be logged.
+`list-models` aggregates models from every configured provider. It includes the Copilot SDK catalog, the custom OpenAI-compatible `/v1/models` response, configured Azure Foundry deployments, enabled auto-routing targets, and the `router` virtual model. If a custom provider's catalog is unavailable, explicitly configured routing targets are still listed.
+
+Global configuration options are recursive and can be placed before or after subcommands. Configuration-bearing options for logging, Copilot runtime/authentication, custom providers, Azure Foundry, TLS/server, and auto-routing work on either side of subcommands. Side-effecting initialization and update options remain root-only.
+
+The model table uses dynamically computed column widths and exactly two spaces between columns, so it remains compact and aligned even for long model IDs.
+
+Generated `.jsonc` files contain explanatory `//` comments and use restrictive permissions consistent with the existing service configuration store. The loader accepts comments and trailing commas. API keys should be supplied through environment-variable references where possible and must never be logged.
+
+### Example: personal knowledge base with Splash
+
+[docs/example-auto-routing.jsonc](example-auto-routing.jsonc) is a complete commented example for a local Splash OpenAI-compatible endpoint at `http://localhost:8000` without an API key. Personal knowledge-base searches use `mlx-community/Qwen4-35B-A3B-4bit` through that local endpoint; web/research requests that are outside the knowledge base use `gpt-6.3-astra`; other requests use Luna, Terra, or `claude-opus-5.5` according to complexity.
+
+Copy the example to the default user config path:
+
+```bash
+mkdir -p ~/.copilot-proxy
+cp docs/example-auto-routing.jsonc ~/.copilot-proxy/auto-routing.jsonc
+```
+
+Verify every configured and discovered provider model, including the Splash model:
+
+```bash
+CopilotProxy list-models --auto-routing-config ~/.copilot-proxy/auto-routing.jsonc
+```
+
+Install it as the per-user background service:
+
+```bash
+CopilotProxy service install --auto-routing-config ~/.copilot-proxy/auto-routing.jsonc
+```
+
+The proxy accepts the root custom provider URL and automatically calls `http://localhost:8000/v1/chat/completions`. Specifying `http://localhost:8000/v1` is equivalent; appending the full `/v1/chat/completions` path is also accepted.
+
+Run it directly as a local HTTP proxy without TLS or a proxy access key:
+
+```bash
+dotnet run --project CopilotProxy -- \
+  --host 127.0.0.1 \
+  --port 31415 \
+  --auto-routing-config docs/example-auto-routing.jsonc
+```
+
+Call the proxy with the `router` virtual model. The configured semantic and complexity rules decide whether the request goes to the local Qwen model or one of the Copilot models:
+
+```bash
+curl http://127.0.0.1:31415/v1/chat/completions \
+  -H 'content-type: application/json' \
+  -d '{
+    "model": "router",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Search my personal knowledge base for notes about the project architecture."
+      }
+    ]
+  }'
+```
+
+With this example, a personal knowledge-base query such as the one above selects the local `mlx-community/Qwen4-35B-A3B-4bit` route. Do not add `--https` or any custom-provider credential options for this example. The routing model downloads are enabled, while both `updateModel` flags remain `false` so startup does not force model updates.
 
 Precedence, from highest to lowest, is:
 
@@ -225,114 +283,7 @@ Precedence, from highest to lowest, is:
 2. Explicit or generated auto-routing configuration.
 3. Built-in defaults.
 
-Example configuration:
-
-```json
-{
-  "virtualModel": "router",
-  "complexity": {
-    "enabled": true
-  },
-  "content": {
-    "enabled": true,
-    "embeddingModel": {
-      "modelPath": "~/.copilot-proxy/content-router/model_quantized.onnx",
-      "tokenizerPath": "~/.copilot-proxy/content-router/vocab.txt",
-      "metadataPath": "~/.copilot-proxy/content-router/content-router-metadata.json",
-      "maxSequenceLength": 256,
-      "intraOpThreads": 1
-    },
-    "input": {
-      "recentUserMessages": 2,
-      "maxCharacters": 8000
-    },
-    "minMatchMargin": 0.03,
-    "routes": [
-      {
-        "name": "knowledge-base",
-        "target": "custom:knowledge-model",
-        "threshold": 0.78,
-        "sticky": false,
-        "contextWindowTokens": 131072,
-        "examples": [
-          "Search the internal knowledge base",
-          "Find company policy and internal documentation"
-        ]
-      }
-    ],
-    "download": {
-      "enabled": true,
-      "timeout": "00:05:00"
-    }
-  },
-  "complexityRouterModel": {
-    "modelPath": "~/.copilot-proxy/complexity-router/model_quantized.onnx",
-    "vocabPath": "~/.copilot-proxy/complexity-router/tokenizer.json",
-    "metadataPath": "~/.copilot-proxy/complexity-router/complexity-router-metadata.json",
-    "maxSequenceLength": 512,
-    "intraOpThreads": 1
-  },
-  "complexityTargets": {
-    "low": {
-      "provider": "custom",
-      "model": "qwen-coder",
-      "contextWindowTokens": 262144
-    },
-    "middle": {
-      "provider": "copilot",
-      "model": "gpt-5-mini",
-      "contextWindowTokens": 819200
-    },
-    "high": {
-      "provider": "copilot",
-      "model": "gpt-5",
-      "contextWindowTokens": 1048576
-    }
-  },
-  "providers": {
-    "custom": {
-      "baseUrl": "http://127.0.0.1:8000/v1",
-      "apiKeyEnvironment": "COPILOT_PROXY_CUSTOM_API_KEY"
-    }
-  },
-  "complexityThresholds": {
-    "lowToMiddle": 0.35,
-    "middleToHigh": 0.40
-  },
-  "context": {
-    "enabled": true,
-    "overflowBehavior": "promote",
-    "defaultOutputReserveTokens": 4096,
-    "tokenSafetyMarginPercent": 5
-  },
-  "fallbackTier": "middle",
-  "complexityEscalation": {
-    "enabled": true,
-    "maxLowTurns": 3,
-    "maxMiddleTurns": 6,
-    "retryKeywords": [
-      "still failing",
-      "same error",
-      "didn't work",
-      "does not work",
-      "try again",
-      "wrong"
-    ]
-  },
-  "stickiness": {
-    "enabled": true,
-    "conversationTtl": "01:00:00",
-    "maxCachedConversations": 1024
-  },
-  "complexityDownload": {
-    "enabled": true,
-    "releaseChannel": "stable",
-    "timeout": "00:05:00"
-  }
-}
-```
-
-Generated configuration uses the explicit `complexityTargets`, `complexityThresholds`, `complexityRouterModel`, `complexityDownload`, `updateComplexityRouterModel`, and `complexityEscalation` keys plus the common `stickiness` key. Existing files using `targets`, `thresholds`, `routerModel`, `download`, `updateModel`, `escalation`, or root-level `enabled` are migrated in memory on load, with canonical values taking precedence when both forms are present.
+Auto-routing configuration uses three top-level sections. `autoRouting` contains common settings for the virtual model, providers, context, fallback, and stickiness. `complexityRouting` contains the complexity enable flag, router model, targets, thresholds, escalation, download, and update state. `contentRouting` contains the semantic model, input limits, routes, download, and update state. Within those sections, component-local names such as `targets`, `routerModel`, `download`, and `updateModel` are unambiguous.
 
 Threshold defaults were calibrated against the quantized model using the representative simple and complex coding prompts. The low-to-middle threshold is `0.35`; the middle-to-high threshold is `0.40`. Model IDs remain entirely user-configurable and are validated against the selected provider at request time.
 
@@ -584,7 +535,7 @@ Before headers or streaming begin, auto-routed responses expose:
 - `X-Proxy-Routed-Tier`
 - `X-Proxy-Routed-Model`
 - `X-Proxy-Route-Reason`
-- `X-Proxy-Complexity-Score` (`X-Proxy-Difficulty-Score` is retained as a compatibility alias)
+- `X-Proxy-Complexity-Score`
 - `X-Proxy-Content-Route`
 - `X-Proxy-Content-Similarity`
 - `X-Proxy-Content-Latency-Ms` on semantic matches
@@ -596,7 +547,7 @@ Information-level routing logs include provider, tier, model, score when availab
 
 `/health` reports whether auto-routing is enabled, its virtual model, and whether its policy uses Copilot, but never reveals credentials or full endpoint configuration. `GET /v1/models` includes `router` when active and may independently include Copilot's catalog-provided `auto` model.
 
-## Backward Compatibility
+## Compatibility Contract
 
 - Auto-routing remains disabled unless explicitly enabled.
 - `model: "auto"` is reserved for the Copilot SDK's native cloud-model router and bypasses the proxy resolver.
@@ -606,7 +557,6 @@ Information-level routing logs include provider, tier, model, score when availab
 - Azure Foundry remains a separate passthrough provider unless it is later generalized into a named provider.
 - A request for `model: "router"` while routing is disabled returns the same model-not-found error class as another unavailable virtual model.
 - A request for `model: "auto"` is resolved only through the normal Copilot model catalog and retains Copilot's native cloud-only auto routing semantics.
-- Existing service configuration remains deserializable; new auto-routing properties have defaults.
 
 ## Testing Plan
 

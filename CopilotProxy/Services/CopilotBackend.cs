@@ -520,18 +520,6 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
         }
 
         var content = textBuilder.ToString();
-        if (request.Tools.Count > 0 && ToolCallParser.TryExtract(content, out var parsedToolCalls, out var remainingText))
-        {
-            content = remainingText;
-            foreach (var parsedToolCall in parsedToolCalls)
-            {
-                if (finalToolCallIds.Add(parsedToolCall.ToolCallId))
-                {
-                    toolCalls.Enqueue(parsedToolCall);
-                    ReportToolCall(parsedToolCall);
-                }
-            }
-        }
 
         foreach (var (toolCallId, arguments) in toolArgumentBuffers)
         {
