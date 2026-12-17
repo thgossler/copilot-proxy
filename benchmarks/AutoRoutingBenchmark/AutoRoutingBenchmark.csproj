@@ -5,6 +5,11 @@
     <TargetFramework>net11.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <Version>$(CopilotProxyVersion)</Version>
+    <AssemblyVersion>$(CopilotProxyAssemblyVersion)</AssemblyVersion>
+    <FileVersion>$(CopilotProxyAssemblyVersion)</FileVersion>
+    <InformationalVersion>$(CopilotProxyVersion)</InformationalVersion>
+    <PackageVersion>$(CopilotProxyVersion)</PackageVersion>
   </PropertyGroup>
 
   <ItemGroup>
