@@ -5,6 +5,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RuntimeIdentifiers>win-x64;win-arm64;osx-x64;osx-arm64;linux-x64;linux-arm64</RuntimeIdentifiers>
+    <StaticWebAssetsEnabled>false</StaticWebAssetsEnabled>
+    <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
     <Title>Copilot Proxy</Title>
     <Description>Local OpenAI- and Anthropic-compatible proxy for GitHub Copilot models.</Description>
     <Version>$(CopilotProxyVersion)</Version>
@@ -29,7 +31,10 @@
     <Content Include="../THIRD_PARTY_NOTICES.md"
              Link="THIRD_PARTY_NOTICES.md"
              CopyToOutputDirectory="PreserveNewest"
-             CopyToPublishDirectory="PreserveNewest" />
+             CopyToPublishDirectory="PreserveNewest"
+             ExcludeFromSingleFile="true" />
+    <Content Update="appsettings.json" CopyToPublishDirectory="Never" />
+    <Content Update="appsettings.Development.json" CopyToPublishDirectory="Never" />
   </ItemGroup>
 
   <ItemGroup Condition="Exists('../Models/ComplexityRouter/model_quantized.onnx')">
@@ -45,12 +50,5 @@
              CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="Never" />
   </ItemGroup>
-
-  <Target Name="CopyCompleteCopilotRuntimeToPublish" AfterTargets="Publish" Condition="'$(RuntimeIdentifier)' != '' and Exists('$(OutDir)runtimes/$(RuntimeIdentifier)/native')">
-    <ItemGroup>
-      <_CompleteCopilotRuntime Include="$(OutDir)runtimes/$(RuntimeIdentifier)/native/**/*" />
-    </ItemGroup>
-    <Copy SourceFiles="@(_CompleteCopilotRuntime)" DestinationFiles="@(_CompleteCopilotRuntime->'$(PublishDir)runtimes/$(RuntimeIdentifier)/native/%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
-  </Target>
 
 </Project>
