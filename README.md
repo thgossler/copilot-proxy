@@ -15,9 +15,12 @@ License][license-shield]][license-url]
   <h1 align="center">Copilot Proxy</h1>
 
   <p align="center">
-    Use the models available through your GitHub Copilot subscription<br/>
-    from OpenAI- and Anthropic-compatible clients.
-    <br/><br/>
+    A local API proxy that connects<br/> 
+    OpenAI- and Anthropic-compatible clients to<br/> 
+    GitHub Copilot and custom model providers.<br/> 
+    Optional auto-routing selects cloud or local models<br/> 
+    based on request content and complexity.<br/>
+    <br/>
     <a href="https://github.com/thgossler/copilot-proxy/issues">Report Bug</a>
     ·
     <a href="https://github.com/thgossler/copilot-proxy/issues">Request Feature</a>
