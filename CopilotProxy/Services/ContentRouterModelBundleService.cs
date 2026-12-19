@@ -39,7 +39,9 @@ public sealed class ContentRouterModelBundleService
     public async Task PrepareAsync(CancellationToken cancellationToken)
     {
         var content = _options.AutoRouting.Content;
-        if (!content.Enabled && !content.UpdateModel)
+        var hasKeywordOnlyRoutes = content.Routes.Count > 0 &&
+            content.Routes.All(route => route.Examples.Length == 0);
+        if ((!content.Enabled || hasKeywordOnlyRoutes) && !content.UpdateModel)
         {
             return;
         }

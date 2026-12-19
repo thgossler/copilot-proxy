@@ -422,18 +422,53 @@ public static class AutoRoutingConfiguration
             {
                 throw new ArgumentException($"Content route '{route.Name}' context window must be positive.", nameof(options));
             }
+            if (route.Examples.Length == 0 && route.Keywords.Length == 0)
+            {
+                throw new ArgumentException($"Content route '{route.Name}' requires keywords or semantic examples.", nameof(options));
+            }
             if (route.Threshold < -1 || route.Threshold > 1)
             {
                 throw new ArgumentException($"Content route '{route.Name}' threshold must be between -1 and 1.", nameof(options));
             }
-            if (route.Examples.Length < 2 || route.Examples.Any(string.IsNullOrWhiteSpace))
+            if (route.Examples.Length > 0 &&
+                (route.Examples.Length < 2 || route.Examples.Any(string.IsNullOrWhiteSpace)))
             {
                 throw new ArgumentException($"Content route '{route.Name}' requires at least two non-empty examples.", nameof(options));
             }
-            var examples = route.Examples.Select(example => example.Trim());
+            var examples = route.Examples.Select(example => example.Trim()).ToArray();
             if (examples.Distinct(StringComparer.OrdinalIgnoreCase).Count() != route.Examples.Length)
             {
                 throw new ArgumentException($"Content route '{route.Name}' examples must be unique.", nameof(options));
+            }
+
+            if (route.MaxEditDistance < 0)
+            {
+                throw new ArgumentException($"Content route '{route.Name}' MaxEditDistance cannot be negative.", nameof(options));
+            }
+            if (route.Keywords.Any(keyword => string.IsNullOrWhiteSpace(keyword.Phrase)))
+            {
+                throw new ArgumentException($"Content route '{route.Name}' keyword phrases must be non-empty.", nameof(options));
+            }
+            var keywords = route.Keywords.Select(keyword => keyword.Phrase.Trim()).ToArray();
+            if (keywords.Distinct(StringComparer.OrdinalIgnoreCase).Count() != route.Keywords.Length)
+            {
+                throw new ArgumentException($"Content route '{route.Name}' keyword phrases must be unique.", nameof(options));
+            }
+            foreach (var keyword in route.Keywords)
+            {
+                if (keyword.MaxEditDistance < 0)
+                {
+                    throw new ArgumentException(
+                        $"Content route '{route.Name}' keyword '{keyword.Phrase}' MaxEditDistance cannot be negative.",
+                        nameof(options));
+                }
+            }
+            if (route.Keywords.Length > 0 &&
+                (route.MinKeywordMatches < 1 || route.MinKeywordMatches > route.Keywords.Length))
+            {
+                throw new ArgumentException(
+                    $"Content route '{route.Name}' MinKeywordMatches must be between 1 and {route.Keywords.Length}.",
+                    nameof(options));
             }
         }
     }

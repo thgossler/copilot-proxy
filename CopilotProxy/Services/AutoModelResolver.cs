@@ -53,7 +53,10 @@ public sealed record AutoRoutingDecision(
     TimeSpan RouterLatency,
     bool Sticky = true,
     double? ContentSimilarity = null,
-    string? ContentRoute = null);
+    string? ContentRoute = null,
+    double? KeywordScore = null,
+    IReadOnlyList<string>? MatchedKeywords = null,
+    int? KeywordEditDistance = null);
 
 public sealed class AutoModelResolver : IAutoModelResolver
 {
@@ -105,7 +108,31 @@ public sealed class AutoModelResolver : IAutoModelResolver
         var stickyKey = NormalizeConversationId(
             request.ConversationId ?? GetMetadataConversationId(request.Metadata));
 
-        if (_options.ContentRoutingEnabled && _contentRouter != null)
+        if (_options.ContentRoutingEnabled)
+        {
+            var keywordInput = BuildSemanticInput(userMessages, _options.Content.Input.RecentUserMessages);
+            var keywordMatch = ContentKeywordMatcher.Match(keywordInput, _options.Content);
+            if (keywordMatch != null)
+            {
+                var provider = ParseProvider(keywordMatch.Target.Provider);
+                return Finalize(request, conversationKeys, stickyKey, new AutoRoutingDecision(
+                    new AutoRoutingConfiguredTarget(null, provider, keywordMatch.Target.Model, keywordMatch.ContextWindowTokens),
+                    null,
+                    null,
+                    $"keyword:{keywordMatch.RouteName}",
+                    keywordMatch.Latency,
+                    keywordMatch.Sticky,
+                    ContentRoute: keywordMatch.RouteName,
+                    KeywordScore: keywordMatch.Confidence,
+                    MatchedKeywords: keywordMatch.MatchedKeywords,
+                    KeywordEditDistance: keywordMatch.EditDistance));
+            }
+        }
+
+        if (_options.ContentRoutingEnabled &&
+            _contentRouter != null &&
+            (_options.Content.Routes.Count == 0 ||
+             _options.Content.Routes.Any(route => route.Examples.Length > 0)))
         {
             ContentRouteMatch? match = null;
             try

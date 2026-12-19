@@ -34,6 +34,8 @@ The tests cover:
 - managed authentication health and protected re-authentication scripts
 - GHES provider environment, option binding, conflict validation, login behavior,
   provider health probing, and OAuth-prompt suppression
+- keyword/Levenshtein routing normalization, typo limits, route conflicts,
+  configuration validation, semantic coexistence, dispatch, and routing headers
 
 ## Run locally
 
@@ -149,6 +151,10 @@ CopilotProxy/
                     SDK tool-request normalization
     EphemeralSessionCleanup.cs
                     Isolated session deletion and disposal
+    ContentKeywordMatcher.cs
+                    Deterministic keyword and Levenshtein route matching
+    AutoModelResolver.cs
+                    Keyword, semantic, complexity, and fallback precedence
 CopilotProxy.Tests/
   Contract and integration tests
 docs/

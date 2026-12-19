@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # Rebuilds and starts Copilot Proxy in the foreground.
-# Usage: ./run.sh [--debug] [--https] [--kill] [--force-login]
+# Usage: ./run.sh [--debug] [--https] [--kill] [--force-login] [--auto-routing-config FILE]
 # --kill stops a running proxy without prompting; --force-login runs login --force before startup.
 # Internal option: --install-service installs the rebuilt proxy as the OS user service instead.
 
@@ -14,6 +14,7 @@ HTTPS_ARGUMENT=""
 SAVED_OPTIONS=""
 KILL_ARGUMENT="--prompt"
 FORCE_LOGIN=0
+AUTO_ROUTING_CONFIG=""
 export ASPNETCORE_ENVIRONMENT="Production"
 
 while [ "$#" -gt 0 ]; do
@@ -36,8 +37,16 @@ while [ "$#" -gt 0 ]; do
         --force-login)
             FORCE_LOGIN=1
             ;;
+        --auto-routing-config)
+            if [ "$#" -lt 2 ]; then
+                echo "$1 requires a file path." >&2
+                exit 2
+            fi
+            AUTO_ROUTING_CONFIG="$2"
+            shift
+            ;;
         *)
-            echo "Usage: $0 [--debug] [--https] [--kill] [--force-login]" >&2
+            echo "Usage: $0 [--debug] [--https] [--kill] [--force-login] [--auto-routing-config FILE]" >&2
             exit 2
             ;;
     esac
@@ -52,7 +61,13 @@ if [ "$FORCE_LOGIN" -eq 1 ]; then
 fi
 
 if [ "$ACTION" = "install-service" ]; then
-    exec dotnet run --project "$PROJECT" --configuration "$CONFIGURATION" --no-build --no-launch-profile -- --host 127.0.0.1 $HTTPS_ARGUMENT service install
+    if [ -n "$AUTO_ROUTING_CONFIG" ]; then
+        exec dotnet run --project "$PROJECT" --configuration "$CONFIGURATION" --no-build --no-launch-profile -- \
+            --host 127.0.0.1 $HTTPS_ARGUMENT --auto-routing-config "$AUTO_ROUTING_CONFIG" \
+            service install --preserve-service-config
+    fi
+    exec dotnet run --project "$PROJECT" --configuration "$CONFIGURATION" --no-build --no-launch-profile -- \
+        --host 127.0.0.1 $HTTPS_ARGUMENT service install --preserve-service-config
 fi
 
 STATE_DIRECTORY="${HOME:?HOME is required}/.copilot-proxy"
@@ -61,4 +76,8 @@ chmod 700 "$STATE_DIRECTORY" 2>/dev/null || true
 printf '%s\n' "${SAVED_OPTIONS# }" > "$STATE_DIRECTORY/foreground-options"
 chmod 600 "$STATE_DIRECTORY/foreground-options" 2>/dev/null || true
 
+if [ -n "$AUTO_ROUTING_CONFIG" ]; then
+    exec dotnet run --project "$PROJECT" --configuration "$CONFIGURATION" --no-build --no-launch-profile -- \
+        --host 127.0.0.1 $HTTPS_ARGUMENT --auto-routing-config "$AUTO_ROUTING_CONFIG"
+fi
 exec dotnet run --project "$PROJECT" --configuration "$CONFIGURATION" --no-build --no-launch-profile -- --host 127.0.0.1 $HTTPS_ARGUMENT

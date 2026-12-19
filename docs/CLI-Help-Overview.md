@@ -126,7 +126,7 @@ Options:
   --custom-provider-azure-api-version <VERSION>             Custom Azure-specific API version (when type is 'azure').
   --custom-provider-header <KEY=VALUE>                      Custom provider HTTP header, KEY=VALUE (repeatable).
   --auto-routing-complexity                                 Enable complexity auto-routing and the proxy-owned 'router' virtual model.
-  --auto-routing-content                                    Enable semantic content-vector auto-routing.
+  --auto-routing-content                                    Enable keyword and semantic content auto-routing.
   --update-content-router-model                             Check and update the managed content-router model bundle before startup.
   --auto-routing-virtual-model <MODEL>                      Proxy-owned routing model name. Cannot be 'auto'.
   --auto-routing-config <FILE>                              Path to an auto-routing JSONC configuration file.

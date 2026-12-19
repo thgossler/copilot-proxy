@@ -150,8 +150,8 @@ public sealed class ContentVectorRouter : IContentVectorRouter
                 ValidateGraph(_session, _metadata);
                 _initialized = true;
 
-                var prepared = new List<PreparedContentRoute>(_options.Routes.Count);
-                foreach (var route in _options.Routes)
+                var prepared = new List<PreparedContentRoute>(_options.Routes.Count(route => route.Examples.Length > 0));
+                foreach (var route in _options.Routes.Where(route => route.Examples.Length > 0))
                 {
                     var vectors = new List<float[]>(route.Examples.Length);
                     foreach (var example in route.Examples)

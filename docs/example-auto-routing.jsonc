@@ -93,6 +93,13 @@
         "threshold": 0.72,
         "sticky": false,
         "contextWindowTokens": 262144,
+        "minKeywordMatches": 1,
+        "maxEditDistance": 1,
+        "keywords": [
+          { "phrase": "knowledge base", "maxEditDistance": 2 },
+          { "phrase": "personal notes" },
+          { "phrase": "saved documents", "maxEditDistance": 0 }
+        ],
         "examples": [
           "Search my personal knowledge base",
           "What does my saved knowledge say about this?",
@@ -107,6 +114,13 @@
         "threshold": 0.72,
         "sticky": false,
         "contextWindowTokens": 819200,
+        "minKeywordMatches": 1,
+        "maxEditDistance": 1,
+        "keywords": [
+          { "phrase": "web research" },
+          { "phrase": "external sources", "maxEditDistance": 1 },
+          { "phrase": "current news", "maxEditDistance": 1 }
+        ],
         "examples": [
           "Research this topic on the web because it is not in my knowledge base",
           "Find current external sources and up-to-date information",

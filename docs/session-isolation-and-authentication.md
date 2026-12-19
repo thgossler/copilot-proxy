@@ -69,8 +69,7 @@ not use the login flow above. Configure `COPILOT_PROVIDER_GHES_HOST` and
 use `list-models` to validate the token and provider connection. Copilot Proxy
 sets `COPILOT_OFFLINE=true` automatically, disables cloud logged-in-user auth for
 the SDK client, and keeps GHES PATs in the same protected per-user service
-configuration used for other service secrets. GHES support is fully implemented
-but not yet live-tested against an appliance.
+configuration used for other service secrets.
 
 The `login` command starts the Copilot CLI with `COPILOT_HOME` pointing at the
 proxy data directory. The proxy does not copy or merge the shared CLI history

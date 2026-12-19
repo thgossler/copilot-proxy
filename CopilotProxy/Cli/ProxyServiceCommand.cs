@@ -32,13 +32,25 @@ internal static class ProxyServiceCommand
 
     private static Command CreateInstall(ProxyCommandLineOptions options)
     {
+        var preserveConfig = new Option<bool>("--preserve-service-config")
+        {
+            Hidden = true
+        };
         var command = new Command(
             "install",
             "Install and start the proxy for the current user using the active OS service manager.");
+        command.Add(preserveConfig);
         command.SetAction(async (parseResult, cancellationToken) =>
         {
             var manager = new ProxyServiceManager();
-            await manager.InstallAsync(options.Bind(parseResult), cancellationToken);
+            var requested = options.Bind(parseResult);
+            var installOptions = await ProxyServiceManager.ResolveInstallOptionsAsync(
+                requested,
+                parseResult.GetValue(preserveConfig),
+                parseResult.GetResult(options.AutoRoutingConfig) != null,
+                parseResult.GetValue(options.Https),
+                cancellationToken);
+            await manager.InstallAsync(installOptions, cancellationToken);
             Console.WriteLine($"Installed Copilot Proxy as a per-user background service.");
             Console.WriteLine(await manager.GetStatusAsync(cancellationToken));
         });

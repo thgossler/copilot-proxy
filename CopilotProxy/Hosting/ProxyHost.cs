@@ -270,6 +270,9 @@ internal static class ProxyHost
                     "x-proxy-content-route",
                     "x-proxy-content-similarity",
                     "x-proxy-content-latency-ms",
+                    "x-proxy-keyword-score",
+                    "x-proxy-keyword-matches",
+                    "x-proxy-keyword-edit-distance",
                     "x-proxy-router-latency-ms"));
         });
 

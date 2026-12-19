@@ -58,6 +58,45 @@ internal sealed class ProxyServiceManager
     public Task<string> GetStatusAsync(CancellationToken cancellationToken) =>
         _platform.GetStatusAsync(cancellationToken);
 
+    internal static Task<ProxyOptions> ResolveInstallOptionsAsync(
+        ProxyOptions requested,
+        bool reuseServiceConfig,
+        bool replaceAutoRouting,
+        bool enableTls,
+        CancellationToken cancellationToken) =>
+        ResolveInstallOptionsAsync(
+            requested,
+            reuseServiceConfig,
+            replaceAutoRouting,
+            enableTls,
+            ProxyServicePaths.ConfigurationPath,
+            cancellationToken);
+
+    internal static async Task<ProxyOptions> ResolveInstallOptionsAsync(
+        ProxyOptions requested,
+        bool reuseServiceConfig,
+        bool replaceAutoRouting,
+        bool enableTls,
+        string serviceConfigPath,
+        CancellationToken cancellationToken)
+    {
+        if (!reuseServiceConfig || !File.Exists(serviceConfigPath))
+        {
+            return requested;
+        }
+
+        var saved = await ServiceConfigurationStore.LoadAsync(serviceConfigPath, cancellationToken);
+        if (replaceAutoRouting)
+        {
+            saved.AutoRouting = requested.AutoRouting;
+        }
+        if (enableTls)
+        {
+            saved.Tls.Enabled = true;
+        }
+        return saved;
+    }
+
     public static async Task<ProxyOptions> LoadAsync(
         string? path,
         CancellationToken cancellationToken)

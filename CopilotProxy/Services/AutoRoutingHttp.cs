@@ -62,8 +62,13 @@ public static class AutoRoutingHttp
             decision.StrongWinRate?.ToString("R", System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
         response.Headers["X-Proxy-Content-Route"] = decision.ContentRoute ?? string.Empty;
         response.Headers["X-Proxy-Content-Similarity"] = decision.ContentSimilarity?.ToString("R", System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
+        response.Headers["X-Proxy-Keyword-Score"] = decision.KeywordScore?.ToString("R", System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
+        response.Headers["X-Proxy-Keyword-Matches"] = decision.MatchedKeywords == null
+            ? string.Empty
+            : string.Join(", ", decision.MatchedKeywords);
+        response.Headers["X-Proxy-Keyword-Edit-Distance"] = decision.KeywordEditDistance?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
         response.Headers["X-Proxy-Router-Latency-Ms"] = decision.RouterLatency.TotalMilliseconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
-        if (decision.ContentRoute != null)
+        if (decision.ContentSimilarity.HasValue)
         {
             response.Headers["X-Proxy-Content-Latency-Ms"] = decision.RouterLatency.TotalMilliseconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
         }

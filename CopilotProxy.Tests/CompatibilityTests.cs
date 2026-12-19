@@ -644,6 +644,198 @@ public class CompatibilityTests
     }
 
     [Fact]
+    public async Task AutoModelResolver_KeywordMatch_UsesPerKeywordEditDistanceAndBypassesMlRouters()
+    {
+        var complexity = new FakeComplexityRouter(0.9);
+        var content = new FakeContentVectorRouter(new ContentRouteMatch(
+            "wrong-semantic-route",
+            new AutoRoutingTarget { Provider = "copilot", Model = "wrong-model" },
+            1_000_000,
+            0.99,
+            Sticky: false,
+            Latency: TimeSpan.Zero));
+        var resolver = CreateAutoResolver(
+            complexity,
+            content,
+            options => options.AutoRouting.Content.Routes.Add(new AutoRoutingContentRouteOptions
+            {
+                Name = "knowledge-base",
+                Target = "custom:knowledge-model",
+                MinKeywordMatches = 1,
+                MaxEditDistance = 0,
+                Keywords =
+                [
+                    new AutoRoutingContentKeywordOptions
+                    {
+                        Phrase = "knowledge base",
+                        MaxEditDistance = 1
+                    }
+                ]
+            }));
+
+        var decision = await resolver.ResolveAsync(
+            new AutoRoutingResolutionRequest(
+                [new AutoRoutingHistoryMessage("user", "Search my knowlege base for Christmas gift ideas")],
+                null,
+                false),
+            CancellationToken.None);
+
+        Assert.Equal("knowledge-model", decision.Target.Model);
+        Assert.Equal("keyword:knowledge-base", decision.Reason);
+        Assert.Equal(["knowledge base"], decision.MatchedKeywords);
+        Assert.Equal(1, decision.KeywordEditDistance);
+        Assert.Equal(0, complexity.PredictionCount);
+        Assert.Null(content.LastInput);
+    }
+
+    [Fact]
+    public async Task AutoModelResolver_KeywordOnlyMiss_SkipsSemanticRouter()
+    {
+        var complexity = new FakeComplexityRouter(0.8);
+        var content = new FakeContentVectorRouter();
+        var resolver = CreateAutoResolver(
+            complexity,
+            content,
+            options => options.AutoRouting.Content.Routes.Add(new AutoRoutingContentRouteOptions
+            {
+                Name = "knowledge-base",
+                Target = "custom:knowledge-model",
+                Keywords = [new AutoRoutingContentKeywordOptions { Phrase = "knowledge base" }]
+            }));
+
+        var decision = await resolver.ResolveAsync(
+            new AutoRoutingResolutionRequest(
+                [new AutoRoutingHistoryMessage("user", "Design a distributed consensus protocol")],
+                null,
+                false),
+            CancellationToken.None);
+
+        Assert.Equal(AutoRoutingComplexityTier.High, decision.Tier);
+        Assert.Equal("score", decision.Reason);
+        Assert.Null(content.LastInput);
+    }
+
+    [Fact]
+    public void ContentKeywordMatcher_NormalizesStemsAndPunctuation()
+    {
+        var options = CreateContentOptions(
+            new AutoRoutingContentRouteOptions
+            {
+                Name = "saved-notes",
+                Target = "custom:notes-model",
+                Keywords =
+                [
+                    new AutoRoutingContentKeywordOptions { Phrase = "saved documents" }
+                ]
+            });
+
+        var match = ContentKeywordMatcher.Match(
+            "Search my SAVED-document for useful information.",
+            options);
+
+        Assert.NotNull(match);
+        Assert.Equal("saved-notes", match.RouteName);
+        Assert.Equal(["saved documents"], match.MatchedKeywords);
+        Assert.Equal(0, match.EditDistance);
+    }
+
+    [Fact]
+    public void ContentKeywordMatcher_RequiresConfiguredMinimumMatches()
+    {
+        var options = CreateContentOptions(
+            new AutoRoutingContentRouteOptions
+            {
+                Name = "knowledge-base",
+                Target = "custom:knowledge-model",
+                MinKeywordMatches = 2,
+                Keywords =
+                [
+                    new AutoRoutingContentKeywordOptions { Phrase = "knowledge base" },
+                    new AutoRoutingContentKeywordOptions { Phrase = "gift ideas" }
+                ]
+            });
+
+        var match = ContentKeywordMatcher.Match(
+            "Search my knowledge base for architecture notes.",
+            options);
+
+        Assert.Null(match);
+    }
+
+    [Fact]
+    public void ContentKeywordMatcher_PrefersHigherConfidenceAndRejectsAmbiguousTies()
+    {
+        var exactRoute = new AutoRoutingContentRouteOptions
+        {
+            Name = "exact",
+            Target = "custom:exact-model",
+            Keywords = [new AutoRoutingContentKeywordOptions { Phrase = "knowledge base" }]
+        };
+        var fuzzyRoute = new AutoRoutingContentRouteOptions
+        {
+            Name = "fuzzy",
+            Target = "custom:fuzzy-model",
+            Keywords = [new AutoRoutingContentKeywordOptions { Phrase = "knowlege base" }],
+            MaxEditDistance = 1
+        };
+
+        var winner = ContentKeywordMatcher.Match(
+            "Search the knowledge base",
+            CreateContentOptions(exactRoute, fuzzyRoute));
+
+        Assert.NotNull(winner);
+        Assert.Equal("exact", winner.RouteName);
+        Assert.Null(ContentKeywordMatcher.Match(
+            "Search the knowledge base",
+            CreateContentOptions(
+                exactRoute,
+                new AutoRoutingContentRouteOptions
+                {
+                    Name = "duplicate",
+                    Target = "custom:duplicate-model",
+                    Keywords = [new AutoRoutingContentKeywordOptions { Phrase = "knowledge base" }]
+                })));
+    }
+
+    [Fact]
+    public void AutoRoutingConfiguration_ValidatesKeywordRoutes()
+    {
+        var options = new AutoRoutingOptions
+        {
+            Complexity = new AutoRoutingComplexityOptions { Enabled = false },
+            ComplexityTargets = new AutoRoutingComplexityTargetsOptions
+            {
+                Middle = new AutoRoutingTarget { Provider = "copilot", Model = "fallback" }
+            },
+            Content = new AutoRoutingContentOptions
+            {
+                Enabled = true,
+                Routes =
+                [
+                    new AutoRoutingContentRouteOptions
+                    {
+                        Name = "knowledge-base",
+                        Target = "custom:knowledge-model",
+                        Keywords =
+                        [
+                            new AutoRoutingContentKeywordOptions { Phrase = "knowledge base", MaxEditDistance = 2 }
+                        ]
+                    }
+                ]
+            },
+            Providers = new AutoRoutingProviderOptions
+            {
+                Custom = new AutoRoutingCustomProviderOptions { BaseUrl = "http://localhost:8000" }
+            }
+        };
+
+        AutoRoutingConfiguration.Validate(options);
+        options.Content.Routes[0].MinKeywordMatches = 2;
+        var exception = Assert.Throws<ArgumentException>(() => AutoRoutingConfiguration.Validate(options));
+        Assert.Contains("MinKeywordMatches", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task AutoModelResolver_ContentMatch_BypassesComplexityRouting()
     {
         var complexity = new FakeComplexityRouter(0.9);
@@ -1287,6 +1479,44 @@ public class CompatibilityTests
     }
 
     [Fact]
+    public async Task OpenAiCompatibleChatBackend_ReportsTransportFailureAsProviderUnavailable()
+    {
+        var handler = new StubHttpMessageHandler(_ =>
+            throw new HttpRequestException("Connection refused (localhost:8000)"));
+        var backend = new OpenAiCompatibleChatBackend(
+            new HttpClient(handler),
+            new ProxyOptions
+            {
+                AutoRouting = new AutoRoutingOptions
+                {
+                    Providers = new AutoRoutingProviderOptions
+                    {
+                        Custom = new AutoRoutingCustomProviderOptions
+                        {
+                            BaseUrl = "http://localhost:8000"
+                        }
+                    }
+                }
+            },
+            NullLogger<OpenAiCompatibleChatBackend>.Instance);
+
+        var exception = await Assert.ThrowsAsync<ApiException>(() => backend.ChatAsync(
+            new CopilotChatRequest
+            {
+                Model = "local-model",
+                Messages = [new ChatMessage { Role = "user", Content = "hello" }]
+            },
+            null,
+            null,
+            null,
+            CancellationToken.None));
+
+        Assert.Equal(503, exception.StatusCode);
+        Assert.Equal("provider_unavailable", exception.Code);
+        Assert.Contains("http://localhost:8000", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task OpenAiCompatibleChatBackend_ParsesSseToolAndReasoningDeltas()
     {
         var handler = new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
@@ -1547,6 +1777,10 @@ public class CompatibilityTests
             {
                 Assert.Equal("search-knowledge-base", route.Name);
                 Assert.Equal("custom:mlx-community/Qwen4-35B-A3B-4bit", route.Target);
+                Assert.Equal(1, route.MinKeywordMatches);
+                Assert.Equal(1, route.MaxEditDistance);
+                Assert.Equal(2, route.Keywords[0].MaxEditDistance);
+                Assert.Equal("knowledge base", route.Keywords[0].Phrase);
             },
             route =>
             {
@@ -2133,6 +2367,62 @@ public class CompatibilityTests
                 var mode = File.GetUnixFileMode(path);
                 Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, mode);
             }
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ProxyServiceManager_ReusesSavedOptionsAndCanReplaceAutoRouting()
+    {
+        var directory = Directory.CreateTempSubdirectory("copilot-proxy-service-reuse-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "service-options.json");
+            await ServiceConfigurationStore.SaveAsync(
+                new ProxyOptions
+                {
+                    AccessKey = "saved-key",
+                    AutoRouting = new AutoRoutingOptions
+                    {
+                        ConfigurationPath = "/saved/router.jsonc",
+                        VirtualModel = "saved-router"
+                    }
+                },
+                path,
+                CancellationToken.None);
+
+            var requested = new ProxyOptions
+            {
+                AutoRouting = new AutoRoutingOptions
+                {
+                    ConfigurationPath = "/new/router.jsonc",
+                    VirtualModel = "new-router"
+                }
+            };
+
+            var reused = await ProxyServiceManager.ResolveInstallOptionsAsync(
+                requested,
+                reuseServiceConfig: true,
+                replaceAutoRouting: false,
+                enableTls: false,
+                path,
+                CancellationToken.None);
+            var replaced = await ProxyServiceManager.ResolveInstallOptionsAsync(
+                requested,
+                reuseServiceConfig: true,
+                replaceAutoRouting: true,
+                enableTls: false,
+                path,
+                CancellationToken.None);
+
+            Assert.Equal("saved-key", reused.AccessKey);
+            Assert.Equal("saved-router", reused.AutoRouting.VirtualModel);
+            Assert.Equal("saved-key", replaced.AccessKey);
+            Assert.Equal("new-router", replaced.AutoRouting.VirtualModel);
+            Assert.Equal("/new/router.jsonc", replaced.AutoRouting.ConfigurationPath);
         }
         finally
         {
@@ -3097,6 +3387,16 @@ public class CompatibilityTests
                 : await request.Content.ReadAsStringAsync(cancellationToken);
             return _response(request);
         }
+    }
+
+    private static AutoRoutingContentOptions CreateContentOptions(
+        params AutoRoutingContentRouteOptions[] routes)
+    {
+        return new AutoRoutingContentOptions
+        {
+            MinMatchMargin = 0.03,
+            Routes = routes.ToList()
+        };
     }
 
     private static AutoModelResolver CreateAutoResolver(

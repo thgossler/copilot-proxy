@@ -83,6 +83,15 @@ public sealed class AutoRoutingContentRouteOptions
     public bool Sticky { get; set; }
     public int? ContextWindowTokens { get; set; }
     public string[] Examples { get; set; } = [];
+    public int MinKeywordMatches { get; set; } = 1;
+    public int MaxEditDistance { get; set; } = 1;
+    public AutoRoutingContentKeywordOptions[] Keywords { get; set; } = [];
+}
+
+public sealed class AutoRoutingContentKeywordOptions
+{
+    public string Phrase { get; set; } = string.Empty;
+    public int? MaxEditDistance { get; set; }
 }
 
 public sealed class AutoRoutingComplexityTargetsOptions

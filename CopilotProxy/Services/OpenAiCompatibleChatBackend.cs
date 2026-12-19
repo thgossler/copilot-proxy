@@ -113,23 +113,42 @@ public sealed class OpenAiCompatibleChatBackend : IOpenAiCompatibleChatBackend
         };
         AddHeaders(upstreamRequest);
 
-        using var response = await _httpClient.SendAsync(
-            upstreamRequest,
-            HttpCompletionOption.ResponseHeadersRead,
-            cancellationToken);
-        if (!response.IsSuccessStatusCode)
+        HttpResponseMessage response;
+        try
         {
-            var error = await response.Content.ReadAsStringAsync(cancellationToken);
-            var summary = error.Length > 1024 ? error[..1024] : error;
+            response = await _httpClient.SendAsync(
+                upstreamRequest,
+                HttpCompletionOption.ResponseHeadersRead,
+                cancellationToken);
+        }
+        catch (HttpRequestException exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning(
+                exception,
+                "Custom OpenAI-compatible provider is unavailable at {BaseUrl}.",
+                _options.BaseUrl);
             throw new ApiException(
-                response.StatusCode == System.Net.HttpStatusCode.Unauthorized ? 502 : (int)response.StatusCode,
-                "upstream_error",
-                $"The custom OpenAI-compatible provider returned HTTP {(int)response.StatusCode}. {SanitizeError(summary)}");
+                503,
+                "provider_unavailable",
+                $"The custom OpenAI-compatible provider at '{_options.BaseUrl}' is unavailable.");
         }
 
-        return streaming
-            ? await ReadStreamAsync(response, request, textStream, toolDeltaStream, reasoningStream, cancellationToken)
-            : await ReadBufferedAsync(response, request.Model, cancellationToken);
+        using (response)
+        {
+            if (!response.IsSuccessStatusCode)
+            {
+                var error = await response.Content.ReadAsStringAsync(cancellationToken);
+                var summary = error.Length > 1024 ? error[..1024] : error;
+                throw new ApiException(
+                    response.StatusCode == System.Net.HttpStatusCode.Unauthorized ? 502 : (int)response.StatusCode,
+                    "upstream_error",
+                    $"The custom OpenAI-compatible provider returned HTTP {(int)response.StatusCode}. {SanitizeError(summary)}");
+            }
+
+            return streaming
+                ? await ReadStreamAsync(response, request, textStream, toolDeltaStream, reasoningStream, cancellationToken)
+                : await ReadBufferedAsync(response, request.Model, cancellationToken);
+        }
     }
 
     private JsonObject BuildRequest(CopilotChatRequest request)

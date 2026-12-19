@@ -37,8 +37,12 @@ CopilotProxy service uninstall
 ```
 
 Global server options placed before `service install` are stored in
-`~/.copilot-proxy/service/service-options.json`. The file is `0600` on
-macOS/Linux and uses an explicit owner-only ACL on Windows. Secrets such as
+`~/.copilot-proxy/service/service-options.json`. The macOS/Linux
+`install.sh`/`run.sh` workflow preserves that file during reinstall and accepts
+`--auto-routing-config FILE` when the saved routing policy should be replaced.
+The `--kill` launcher option stops the existing process before rebuilding and
+does not clear service settings. The file is `0600` on macOS/Linux and uses an
+explicit owner-only ACL on Windows. Secrets such as
 access keys, certificate passwords, GitHub tokens, and GHES tokens are kept
 out of generated systemd, launchd, Task Scheduler, and shell-script command
 lines.
@@ -292,8 +296,7 @@ user/system trust store.
 
 Cloud-only features are unavailable in GHES offline mode, including cloud model
 selection and cloud telemetry. The proxy targets one GHES appliance per process.
-The implementation is complete and has configuration/unit coverage, but it has
-not yet been live-tested against a GHES appliance. See GitHub's 
+See GitHub's
 [Set up GitHub Copilot CLI for GitHub Enterprise Server](https://docs.github.com/en/enterprise-server@3.22/copilot/copilot-on-ghes/set-up-copilot-cli) 
 for appliance-side prerequisites and provider setup.
 
@@ -319,7 +322,7 @@ Outside auto-routing, the Custom Provider configuration is applied to every Copi
 
 When `--auto-routing-complexity` contains one or more `custom:<model>` complexity targets, the same base URL, credential, and header options configure the direct OpenAI-compatible connection for those targets. They are not installed as a process-wide provider configuration on Copilot sessions. The model target prefix is `custom:`, not `openai:`, to distinguish a custom endpoint from the OpenAI wire protocol it uses.
 
-The connection values can come from `COPILOT_PROXY_CUSTOM_BASE_URL`, `COPILOT_PROXY_CUSTOM_API_KEY`, or `COPILOT_PROXY_CUSTOM_BEARER_TOKEN`; explicit CLI options take precedence. See [Local Complexity-Based Auto-Routing](auto-routing.md) for complete examples and context-window behavior.
+The connection values can come from `COPILOT_PROXY_CUSTOM_BASE_URL`, `COPILOT_PROXY_CUSTOM_API_KEY`, or `COPILOT_PROXY_CUSTOM_BEARER_TOKEN`; explicit CLI options take precedence. See [Local Auto-Routing](auto-routing.md) for keyword/Levenshtein routing, semantic routing, complexity routing, and context-window behavior.
 
 ## Azure AI Foundry passthrough
 

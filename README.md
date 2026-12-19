@@ -39,13 +39,15 @@ direct TLS, background installation, protocol translation, streaming, tools,
 model discovery, and Custom Provider endpoints.
 
 It can translate requests into Microsoft Copilot SDK sessions or send them to a
-custom OpenAI-compatible endpoint. Optional `router` mode adds local semantic
-and complexity-based selection across cloud and local models without moving
-routing prompts or conversation history to another service.
+custom OpenAI-compatible endpoint. Optional `router` mode adds local keyword,
+semantic, and complexity-based selection across cloud and local models without
+moving routing prompts or conversation history to another service. Keyword
+routes use optional Levenshtein matching with per-keyword edit-distance
+limits for reliable typo-tolerant selection.
 
 Its differentiator is the combination of the official SDK runtime, isolated
-per-request sessions, optional in-process semantic and complexity routing across
-Copilot and Custom Provider models, GitHub Enterprise Cloud data-residency
+per-request sessions, optional in-process keyword, semantic, and complexity
+routing across Copilot and Custom Provider models, GitHub Enterprise Cloud data-residency
 routing, direct TLS, optional client authentication, and per-user OS
 background-service operation.
 
@@ -84,9 +86,7 @@ model call, and then deletes the session. This has several advantages:
   transcript, and provider prompt caching still applies across requests.
 
 The trade-off is a small local overhead per request for creating the session and
-importing the history. A stateful alternative for very long agent sessions is
-described in the [Parking Lot](docs/parking-lot.md) in case that overhead turns
-out to matter in practice.
+importing the history.
 
 ## Features
 
@@ -106,8 +106,7 @@ out to matter in practice.
 - GitHub.com and GitHub Enterprise Cloud authentication, including custom
   `*.ghe.com` data-residency hosts
 - Native GitHub Enterprise Server 3.22.3+ offline/provider mode, including
-  appliance-hosted model providers and private PAT authentication. This is fully
-  implemented but not yet live-tested against a GHES appliance
+  appliance-hosted model providers and private PAT authentication
 - Isolated proxy login and request state so proxy sessions do not appear in the
   normal Copilot CLI or VS Code history
 - Per-user background installation for Linux systemd, macOS launchd, and Windows
@@ -115,11 +114,12 @@ out to matter in practice.
 - Optional bearer/`x-api-key` authentication, direct PFX/PEM TLS, developer
   certificate trust, and warnings for unsafe network binds
 - Custom Provider configuration and optional Azure AI Foundry passthrough
-- Optional in-process ONNX `router` model for quiet, practical three-tier
-  routing across Copilot-only, local-only OpenAI-compatible, and mixed
-  cloud/local models. Copilot SDK `model: "auto"` remains a separate cloud-only
-  option; `router` is the proxy feature that can also use local providers. See
-  [Local Complexity-Based Auto-Routing](docs/auto-routing.md)
+- Optional in-process `router` model with deterministic keyword and
+  Levenshtein matching, local ONNX semantic matching, and practical three-tier
+  complexity routing across Copilot-only, local-only OpenAI-compatible, and
+  mixed cloud/local models. Copilot SDK `model: "auto"` remains a separate
+  cloud-only option; `router` is the proxy feature that can also use local
+  providers. See [Local Auto-Routing](docs/auto-routing.md)
 - .NET 11, self-contained publishing, and validated Windows, macOS, and Linux
   binaries for x64 and ARM64
 - Production-style safeguards for a single-user local service: protocol error
@@ -248,10 +248,7 @@ dotnet run --project CopilotProxy -- list-models
 
 GHES provider mode deliberately enables `COPILOT_OFFLINE=true`. It does not use
 `copilot login`, GitHub cloud model selection, cloud telemetry, or OAuth token
-refresh; rotate the static GHES token and restart the proxy when needed. GHES
-support is fully implemented and covered by configuration/unit tests, but has
-not yet been live-tested against a GHES appliance. If you should experience any
-problems, then please write an issue in this repository.
+refresh; rotate the static GHES token and restart the proxy when needed.
 
 Start the server:
 
@@ -271,6 +268,42 @@ run.cmd [--debug] [--https] [--kill] [--force-login]  # Windows
 proxy is started. It also works through `install.sh`/`install.cmd`,
 authenticating before the background service is installed. A failed or cancelled
 login aborts the launch and leaves the service unstarted.
+
+### Keyword and semantic auto-routing
+
+The proxy-owned `router` virtual model can select an exact provider/model target
+before running the semantic or complexity classifiers. This is useful for
+reliable intents such as personal knowledge-base searches, local documents, or
+specialized agents. Keyword routes support case-insensitive normalization,
+stemming, multiword phrases, Levenshtein typo matching, a minimum match count,
+and a per-keyword `maxEditDistance` override.
+
+```jsonc
+{
+  "name": "search-knowledge-base",
+  "target": "custom:mlx-community/Qwen4-35B-A3B-4bit",
+  "minKeywordMatches": 1,
+  "maxEditDistance": 1,
+  "keywords": [
+    { "phrase": "knowledge base", "maxEditDistance": 2 },
+    { "phrase": "personal notes" },
+    { "phrase": "saved documents", "maxEditDistance": 0 }
+  ],
+  "threshold": 0.72,
+  "examples": [
+    "Search my personal knowledge base",
+    "Look up this topic in my local notes"
+  ]
+}
+```
+
+Keyword routes run first. If they are ambiguous or miss, semantic embedding
+routes are evaluated, followed by stickiness, escalation, complexity, and the
+configured fallback. Responses expose non-sensitive routing headers such as
+`X-Proxy-Route-Reason`, `X-Proxy-Keyword-Matches`, and
+`X-Proxy-Keyword-Edit-Distance`. See
+[docs/example-auto-routing.jsonc](docs/example-auto-routing.jsonc) and the
+[Local Auto-Routing guide](docs/auto-routing.md).
 
 Before building, a run script checks for an existing Copilot Proxy process. When
 one is found, it asks whether to stop it so the newly built binary can start;
@@ -299,9 +332,14 @@ service, the operating-system service entry is restarted with its saved options.
 The background installers use the same options:
 
 ```bash
-./install.sh [--debug] [--https] [--kill] [--force-login] # macOS or Linux
+./install.sh [--debug] [--https] [--kill] [--force-login] [--auto-routing-config FILE] # macOS or Linux
 install.cmd [--debug] [--https] [--kill] [--force-login]  # Windows
 ```
+
+On macOS/Linux, reinstalling preserves the protected service configuration when
+no replacement options are supplied. Pass `--auto-routing-config FILE` to replace
+only the saved auto-routing policy. The `--kill` option only stops the current
+process before rebuilding; it does not reset service settings.
 
 Remove the installed service definition and stop its OS-managed process with:
 
@@ -561,8 +599,9 @@ Compare Copilot Proxy with the most relevant similar tools available today.
 
 Start with the differentiators documented in this README: official Microsoft
 Copilot SDK integration; isolated short-lived sessions and private Copilot
-history; no retained conversation content; optional in-process ONNX complexity
-routing across Copilot and Custom Provider models; GitHub.com, custom GHE.com
+history; no retained conversation content; optional in-process keyword,
+Levenshtein, semantic, and ONNX complexity routing across Copilot and Custom
+Provider models; GitHub.com, custom GHE.com
 (data residency), and GHES support; OpenAI Chat Completions, legacy Completions,
 and Responses compatibility; Anthropic Messages compatibility; Custom Provider
 and Azure Foundry passthrough; streaming, tools, multimodal inputs, direct TLS,
@@ -614,10 +653,8 @@ second case. A separate GitHub Enterprise Server appliance is a third mode: use
 its native offline provider with `--copilot-ghes-host` and
 `--copilot-ghes-token`, not `--copilot-github-host`.
 
-GHES 3.22.3+ support is fully implemented, with unit and configuration coverage,
-but is not yet live-tested against an appliance. One proxy process targets one
-GHES instance; multi-tenant routing between several appliances is intentionally
-outside the current single-user design.
+GHES 3.22.3+ mode targets one appliance per proxy process. Multi-tenant routing
+between several appliances is intentionally outside the single-user design.
 
 Copilot Proxy is the best fit when you prefer the maintained official SDK,
 per-request session cleanup, private Copilot history, direct TLS/access-key

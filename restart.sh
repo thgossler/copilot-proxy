@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # Stops, rebuilds, and freshly starts Copilot Proxy.
-# Usage: ./restart.sh [--debug] [--https]
+# Usage: ./restart.sh [--debug] [--https] [--auto-routing-config FILE]
 # With no arguments, reuses installed-service settings or recovers foreground debug/HTTPS options.
 
 set -eu
@@ -10,6 +10,7 @@ PROJECT="$SCRIPT_DIR/CopilotProxy/CopilotProxy.csproj"
 CONFIGURATION="Release"
 HTTPS_ARGUMENT=""
 EXPLICIT_OPTIONS=0
+AUTO_ROUTING_CONFIG=""
 export ASPNETCORE_ENVIRONMENT="Production"
 
 while [ "$#" -gt 0 ]; do
@@ -22,12 +23,20 @@ while [ "$#" -gt 0 ]; do
         --https)
             HTTPS_ARGUMENT="--https"
             ;;
+        --auto-routing-config)
+            if [ "$#" -lt 2 ]; then
+                echo "$1 requires a file path." >&2
+                exit 2
+            fi
+            AUTO_ROUTING_CONFIG="$2"
+            shift
+            ;;
         --help)
-            echo "Usage: $0 [--debug] [--https]"
+            echo "Usage: $0 [--debug] [--https] [--auto-routing-config FILE]"
             exit 0
             ;;
         *)
-            echo "Usage: $0 [--debug] [--https]" >&2
+            echo "Usage: $0 [--debug] [--https] [--auto-routing-config FILE]" >&2
             exit 2
             ;;
     esac
@@ -98,8 +107,14 @@ if [ -n "$SERVICE_KIND" ]; then
 
     dotnet build "$PROJECT" --configuration "$CONFIGURATION" --nologo
     if [ "$EXPLICIT_OPTIONS" -eq 1 ]; then
-        dotnet run --project "$PROJECT" --configuration "$CONFIGURATION" --no-build --no-launch-profile -- \
-            --host 127.0.0.1 $HTTPS_ARGUMENT service install
+        if [ -n "$AUTO_ROUTING_CONFIG" ]; then
+            dotnet run --project "$PROJECT" --configuration "$CONFIGURATION" --no-build --no-launch-profile -- \
+                --host 127.0.0.1 $HTTPS_ARGUMENT --auto-routing-config "$AUTO_ROUTING_CONFIG" \
+                service install --preserve-service-config
+        else
+            dotnet run --project "$PROJECT" --configuration "$CONFIGURATION" --no-build --no-launch-profile -- \
+                --host 127.0.0.1 $HTTPS_ARGUMENT service install --preserve-service-config
+        fi
     elif [ "$SERVICE_KIND" = "mac" ]; then
         launchctl load -w "$SERVICE_DEFINITION"
         launchctl start com.thomasgossler.copilot-proxy
@@ -162,5 +177,9 @@ chmod 700 "$HOME/.copilot-proxy" 2>/dev/null || true
 printf '%s\n' "${SAVED_OPTIONS# }" > "$HOME/.copilot-proxy/foreground-options"
 chmod 600 "$HOME/.copilot-proxy/foreground-options" 2>/dev/null || true
 
+if [ -n "$AUTO_ROUTING_CONFIG" ]; then
+    exec dotnet run --project "$PROJECT" --configuration "$CONFIGURATION" --no-build --no-launch-profile -- \
+        --host 127.0.0.1 $HTTPS_ARGUMENT --auto-routing-config "$AUTO_ROUTING_CONFIG"
+fi
 exec dotnet run --project "$PROJECT" --configuration "$CONFIGURATION" --no-build --no-launch-profile -- \
     --host 127.0.0.1 $HTTPS_ARGUMENT

@@ -148,6 +148,53 @@ public class ProxyApiIntegrationTests
     }
 
     [Fact]
+    public async Task Router_KeywordMatch_DispatchesTargetAndEmitsMetadata()
+    {
+        var options = CreateAutoRoutingOptions();
+        options.AutoRouting.Content.Enabled = true;
+        options.AutoRouting.Content.Routes.Add(new AutoRoutingContentRouteOptions
+        {
+            Name = "knowledge-base",
+            Target = "custom:knowledge-model",
+            MaxEditDistance = 0,
+            MinKeywordMatches = 1,
+            Keywords =
+            [
+                new AutoRoutingContentKeywordOptions
+                {
+                    Phrase = "knowledge base",
+                    MaxEditDistance = 1
+                }
+            ]
+        });
+        var resolver = new AutoModelResolver(
+            options,
+            new FixedComplexityRouter(0.9),
+            NullLogger<AutoModelResolver>.Instance);
+        var local = new FakeOpenAiCompatibleBackend();
+        await using var host = await TestHostBuilder.StartAsync(
+            new FakeBackend(),
+            options: options,
+            autoResolver: resolver,
+            openAiBackend: local);
+
+        var response = await host.GetTestClient().PostAsync(
+            "/v1/chat/completions",
+            new StringContent(
+                "{\"model\":\"router\",\"messages\":[{\"role\":\"user\",\"content\":\"Search my knowlege base for gift ideas\"}]}",
+                Encoding.UTF8,
+                "application/json"));
+
+        response.EnsureSuccessStatusCode();
+        Assert.Equal("knowledge-model", Assert.Single(local.Requests).Model);
+        Assert.Equal("keyword:knowledge-base", response.Headers.GetValues("X-Proxy-Route-Reason").Single());
+        Assert.Equal("knowledge-base", response.Headers.GetValues("X-Proxy-Content-Route").Single());
+        Assert.Equal("knowledge base", response.Headers.GetValues("X-Proxy-Keyword-Matches").Single());
+        Assert.Equal("1", response.Headers.GetValues("X-Proxy-Keyword-Edit-Distance").Single());
+        Assert.NotEmpty(response.Headers.GetValues("X-Proxy-Keyword-Score").Single());
+    }
+
+    [Fact]
     public async Task Router_ModelListing_IsLocalOnlyWithoutCopilotDiscovery()
     {
         var backend = new FakeBackend();

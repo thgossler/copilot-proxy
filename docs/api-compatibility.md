@@ -111,6 +111,35 @@ caching itself.
 but are not forwarded to GitHub Copilot because the stable SDK transport does
 not expose them.
 
+## Auto-routing responses
+
+Requests using the proxy-owned `model: "router"` can be dispatched by a
+confidence-ranked keyword route with Levenshtein matching, a local semantic
+embedding route, or the configured complexity/fallback policy. Keyword routing
+runs before semantic and complexity routing. The selected provider and model are
+used internally; the normal OpenAI or Anthropic response body remains
+provider-compatible.
+
+Auto-routed responses expose these non-sensitive routing headers when the
+corresponding data is available:
+
+- `X-Proxy-Routed-Provider`
+- `X-Proxy-Routed-Tier`
+- `X-Proxy-Routed-Model`
+- `X-Proxy-Route-Reason`
+- `X-Proxy-Complexity-Score`
+- `X-Proxy-Content-Route`
+- `X-Proxy-Content-Similarity`
+- `X-Proxy-Content-Latency-Ms`
+- `X-Proxy-Keyword-Score`
+- `X-Proxy-Keyword-Matches`
+- `X-Proxy-Keyword-Edit-Distance`
+- `X-Proxy-Router-Latency-Ms`
+
+For a keyword match, `X-Proxy-Routed-Tier` is `content` and the reason is
+`keyword:<route>`. See [Local Auto-Routing](auto-routing.md) for precedence,
+configuration, matching normalization, and conflict behavior.
+
 ## Stateless behavior
 
 Each API request creates a fresh Copilot SDK session. It is deleted after the
