@@ -294,9 +294,13 @@ and a per-keyword `maxEditDistance` override.
   "maxEditDistance": 1,
   "paths": [
     "/home/user/Notes/Personal",
-    "C:\\Users\\user\\Obsidian\\KnowledgeBase"
+    "C:\\Users\\user\\Obsidian\\KnowledgeBase",
+    "\\\\server\\Sensitive"
   ],
-  "mcpServers": ["company-private"],
+  "mcpServers": [
+    "company-private", 
+    "mailbox-access"
+  ],
   "keywords": [
     { "phrase": "knowledge base", "maxEditDistance": 2 },
     { "phrase": "personal notes" },

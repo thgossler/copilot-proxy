@@ -102,7 +102,8 @@
         // The same sensitive route can be selected by cross-platform path prefixes.
         "paths": [
           "/home/user/Notes/Personal",
-          "C:\\Users\\user\\Obsidian\\KnowledgeBase"
+          "C:\\Users\\user\\Obsidian\\KnowledgeBase",
+          "\\\\server\\Sensitive"
         ],
         // Match tool calls named mcp__company-private__<tool> or company-private__<tool>.
         "mcpServers": ["company-private"],
