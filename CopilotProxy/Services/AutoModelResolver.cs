@@ -19,7 +19,12 @@ public interface IAutoModelResolver
         CancellationToken cancellationToken);
 }
 
-public sealed record AutoRoutingHistoryMessage(string Role, string Content);
+public sealed record AutoRoutingHistoryToolCall(string Name, string ArgumentsJson);
+
+public sealed record AutoRoutingHistoryMessage(
+    string Role,
+    string Content,
+    IReadOnlyList<AutoRoutingHistoryToolCall>? ToolCalls = null);
 
 public sealed record AutoRoutingResolutionRequest(
     IReadOnlyList<AutoRoutingHistoryMessage> Messages,
@@ -36,7 +41,10 @@ public sealed record AutoRoutingResolutionRequest(
         IReadOnlyDictionary<string, string>? metadata = null)
     {
         return new AutoRoutingResolutionRequest(
-            request.Messages.Select(message => new AutoRoutingHistoryMessage(message.Role, message.Content)).ToList(),
+            request.Messages.Select(message => new AutoRoutingHistoryMessage(
+                message.Role,
+                message.Content,
+                message.ToolCalls.Select(call => new AutoRoutingHistoryToolCall(call.Name, call.ArgumentsJson)).ToArray())).ToList(),
             conversationId,
             hasTools || request.Tools.Count > 0,
             metadata,
@@ -110,8 +118,63 @@ public sealed class AutoModelResolver : IAutoModelResolver
 
         if (_options.ContentRoutingEnabled)
         {
-            var keywordInput = BuildSemanticInput(userMessages, _options.Content.Input.RecentUserMessages);
-            var keywordMatch = ContentKeywordMatcher.Match(keywordInput, _options.Content);
+            var pathMatch = ContentPathMatcher.Match(request.Messages, _options.Content);
+            if (pathMatch != null)
+            {
+                var provider = ParseProvider(pathMatch.Target.Provider);
+                return Finalize(request, conversationKeys, stickyKey, new AutoRoutingDecision(
+                    new AutoRoutingConfiguredTarget(null, provider, pathMatch.Target.Model, pathMatch.ContextWindowTokens),
+                    null,
+                    null,
+                    $"path:{pathMatch.RouteName}",
+                    pathMatch.Latency,
+                    IsStickyContentRoute(pathMatch.Sticky),
+                    ContentRoute: pathMatch.RouteName));
+            }
+
+            var mcpMatch = ContentMcpMatcher.Match(request.Messages, _options.Content);
+            if (mcpMatch != null)
+            {
+                var provider = ParseProvider(mcpMatch.Target.Provider);
+                return Finalize(request, conversationKeys, stickyKey, new AutoRoutingDecision(
+                    new AutoRoutingConfiguredTarget(null, provider, mcpMatch.Target.Model, mcpMatch.ContextWindowTokens),
+                    null,
+                    null,
+                    $"mcp:{mcpMatch.RouteName}",
+                    mcpMatch.Latency,
+                    IsStickyContentRoute(mcpMatch.Sticky),
+                    ContentRoute: mcpMatch.RouteName));
+            }
+        }
+
+        if (_options.Stickiness.Enabled &&
+            TryGetSticky(stickyKey, conversationKeys, out var stickyContentEntry) &&
+            stickyContentEntry.Tier == null)
+        {
+            return Finalize(request, conversationKeys, stickyKey, new AutoRoutingDecision(
+                stickyContentEntry.Target,
+                null,
+                null,
+                "sticky-content",
+                TimeSpan.Zero,
+                ContentRoute: stickyContentEntry.ContentRoute));
+        }
+
+        var matchAllContentHistory = _options.Stickiness.Enabled &&
+            _options.Stickiness.ContentRouting &&
+            _options.Stickiness.ContentRoutingMatchAllHistory;
+        var contentMessages = matchAllContentHistory ? request.Messages : userMessages;
+        var contentInputMessageCount = matchAllContentHistory
+            ? contentMessages.Count
+            : _options.Content.Input.RecentUserMessages;
+        var contentKeywordInput = BuildSemanticInput(contentMessages, contentInputMessageCount);
+        var contentVectorInputs = matchAllContentHistory
+            ? BuildSemanticChunks(contentKeywordInput, _options.Content.Input.MaxCharacters)
+            : [contentKeywordInput];
+
+        if (_options.ContentRoutingEnabled)
+        {
+            var keywordMatch = ContentKeywordMatcher.Match(contentKeywordInput, _options.Content);
             if (keywordMatch != null)
             {
                 var provider = ParseProvider(keywordMatch.Target.Provider);
@@ -121,7 +184,7 @@ public sealed class AutoModelResolver : IAutoModelResolver
                     null,
                     $"keyword:{keywordMatch.RouteName}",
                     keywordMatch.Latency,
-                    keywordMatch.Sticky,
+                    IsStickyContentRoute(keywordMatch.Sticky),
                     ContentRoute: keywordMatch.RouteName,
                     KeywordScore: keywordMatch.Confidence,
                     MatchedKeywords: keywordMatch.MatchedKeywords,
@@ -129,24 +192,43 @@ public sealed class AutoModelResolver : IAutoModelResolver
             }
         }
 
-        if (_options.ContentRoutingEnabled &&
-            _contentRouter != null &&
-            (_options.Content.Routes.Count == 0 ||
-             _options.Content.Routes.Any(route => route.Examples.Length > 0)))
+        var hasSemanticRoutes = _options.Content.Routes.Count == 0 ||
+            _options.Content.Routes.Any(route => route.Examples.Length > 0);
+        if (_options.ContentRoutingEnabled && hasSemanticRoutes)
         {
             ContentRouteMatch? match = null;
-            try
+            if (_contentRouter == null)
             {
-                var semanticInput = BuildSemanticInput(userMessages, _options.Content.Input.RecentUserMessages);
-                match = await _contentRouter.MatchAsync(semanticInput, cancellationToken);
+                if (ShouldFailClosedForContentRouting())
+                {
+                    throw CreateContentRoutingUnavailableException();
+                }
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            else
             {
-                throw;
-            }
-            catch (Exception exception)
-            {
-                _logger.LogWarning(exception, "Content-vector routing failed; continuing with component-aware fallback behavior.");
+                try
+                {
+                    foreach (var input in contentVectorInputs)
+                    {
+                        match = await _contentRouter.MatchAsync(input, cancellationToken);
+                        if (match != null)
+                        {
+                            break;
+                        }
+                    }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception exception)
+                {
+                    _logger.LogWarning(exception, "Content-vector routing failed; continuing with component-aware fallback behavior.");
+                    if (ShouldFailClosedForContentRouting())
+                    {
+                        throw CreateContentRoutingUnavailableException();
+                    }
+                }
             }
 
             if (match != null)
@@ -158,7 +240,7 @@ public sealed class AutoModelResolver : IAutoModelResolver
                     null,
                     $"content-vector:{match.RouteName}",
                     match.Latency,
-                    match.Sticky,
+                    IsStickyContentRoute(match.Sticky),
                     match.Similarity,
                     match.RouteName));
             }
@@ -378,6 +460,21 @@ public sealed class AutoModelResolver : IAutoModelResolver
         return ResolveAvailableComplexityTier(AutoRoutingComplexityTier.Middle);
     }
 
+    private bool IsStickyContentRoute(bool routeSticky) =>
+        _options.Stickiness.Enabled &&
+        (routeSticky || _options.Stickiness.ContentRouting);
+
+    private bool ShouldFailClosedForContentRouting() =>
+        _options.Stickiness.Enabled &&
+        _options.Stickiness.ContentRouting;
+
+    private static ApiException CreateContentRoutingUnavailableException() =>
+        new(
+            503,
+            "content_routing_unavailable",
+            "Sticky content routing could not determine a safe target because the semantic router is unavailable.",
+            "server_error");
+
     private AutoRoutingComplexityTier ResolveAvailableComplexityTier(AutoRoutingComplexityTier preferred)
     {
         if (_policy.FindComplexityTarget(preferred) != null)
@@ -410,7 +507,7 @@ public sealed class AutoModelResolver : IAutoModelResolver
         }
 
         var expires = DateTimeOffset.UtcNow.Add(_options.Stickiness.ConversationTtl);
-        var entry = new StickyEntry(decision.Target, decision.Tier, expires);
+        var entry = new StickyEntry(decision.Target, decision.Tier, decision.ContentRoute, expires);
         if (explicitConversationId != null)
         {
             _sticky[$"id:{explicitConversationId}"] = entry;
@@ -499,6 +596,21 @@ public sealed class AutoModelResolver : IAutoModelResolver
         return string.Join("\n", messages.TakeLast(count).Select(message => message.Content));
     }
 
+    private static IReadOnlyList<string> BuildSemanticChunks(string text, int maxCharacters)
+    {
+        if (text.Length <= maxCharacters)
+        {
+            return [text];
+        }
+
+        var chunks = new List<string>((text.Length + maxCharacters - 1) / maxCharacters);
+        for (var offset = 0; offset < text.Length; offset += maxCharacters)
+        {
+            chunks.Add(text.Substring(offset, Math.Min(maxCharacters, text.Length - offset)));
+        }
+        return chunks;
+    }
+
     private static AutoRoutingProvider ParseProvider(string provider) =>
         provider.Trim().ToLowerInvariant() switch
         {
@@ -556,5 +668,6 @@ public sealed class AutoModelResolver : IAutoModelResolver
     private sealed record StickyEntry(
         AutoRoutingConfiguredTarget Target,
         AutoRoutingComplexityTier? Tier,
+        string? ContentRoute,
         DateTimeOffset Expires);
 }

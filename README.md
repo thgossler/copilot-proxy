@@ -42,17 +42,20 @@ direct TLS, background installation, protocol translation, streaming, tools,
 model discovery, and Custom Provider endpoints.
 
 It can translate requests into Microsoft Copilot SDK sessions or send them to a
-custom OpenAI-compatible endpoint. Optional `router` mode adds local keyword,
-semantic, and complexity-based selection across cloud and local models without
-moving routing prompts or conversation history to another service. Keyword
-routes use optional Levenshtein matching with per-keyword edit-distance
-limits for reliable typo-tolerant selection.
+custom OpenAI-compatible endpoint. Optional `router` mode adds sensitive-path,
+MCP server, keyword, semantic, and complexity-based selection across cloud and
+local models without moving routing prompts or conversation history to another
+service. Path routes can recognize Windows, UNC, and POSIX filesystem paths in
+request content and tool-call history, while MCP routes recognize configured
+servers from model tool-call names. Keyword routes use optional Levenshtein
+matching with per-keyword edit-distance limits for reliable typo-tolerant
+selection.
 
 Its differentiator is the combination of the official SDK runtime, isolated
-per-request sessions, optional in-process keyword, semantic, and complexity
-routing across Copilot and Custom Provider models, GitHub Enterprise Cloud data-residency
-routing, direct TLS, optional client authentication, and per-user OS
-background-service operation.
+per-request sessions, optional in-process path, MCP server, keyword, semantic,
+and complexity routing across Copilot and Custom Provider models, GitHub
+Enterprise Cloud data-residency routing, direct TLS, optional client
+authentication, and per-user OS background-service operation.
 
 Example uses include local tools that don't support access key or provider
 subscriptions, agents in containers that don't have Internet but only local
@@ -117,10 +120,12 @@ importing the history.
 - Optional bearer/`x-api-key` authentication, direct PFX/PEM TLS, developer
   certificate trust, and warnings for unsafe network binds
 - Custom Provider configuration and optional Azure AI Foundry passthrough
-- Optional in-process `router` model with deterministic keyword and
-  Levenshtein matching, local ONNX semantic matching, and practical three-tier
-  complexity routing across Copilot-only, local-only OpenAI-compatible, and
-  mixed cloud/local models. Copilot SDK `model: "auto"` remains a separate
+- Optional in-process `router` model with cross-platform sensitive-path and MCP
+  server matching, deterministic keyword/Levenshtein matching, local ONNX
+  semantic matching, and practical three-tier complexity routing across
+  Copilot-only, local-only OpenAI-compatible, and mixed cloud/local models.
+  Optional sticky content routing avoids later requests moving sensitive history
+  to an unwanted provider. Copilot SDK `model: "auto"` remains a separate
   cloud-only option; `router` is the proxy feature that can also use local
   providers. See [Local Auto-Routing](docs/auto-routing.md)
 - .NET 11, self-contained publishing, and validated Windows, macOS, and Linux
@@ -272,7 +277,7 @@ proxy is started. It also works through `install.sh`/`install.cmd`,
 authenticating before the background service is installed. A failed or cancelled
 login aborts the launch and leaves the service unstarted.
 
-### Keyword and semantic auto-routing
+### Path, MCP, keyword, and semantic auto-routing
 
 The proxy-owned `router` virtual model can select an exact provider/model target
 before running the semantic or complexity classifiers. This is useful for
@@ -287,6 +292,11 @@ and a per-keyword `maxEditDistance` override.
   "target": "custom:mlx-community/Qwen4-35B-A3B-4bit",
   "minKeywordMatches": 1,
   "maxEditDistance": 1,
+  "paths": [
+    "/home/user/Notes/Personal",
+    "C:\\Users\\user\\Obsidian\\KnowledgeBase"
+  ],
+  "mcpServers": ["company-private"],
   "keywords": [
     { "phrase": "knowledge base", "maxEditDistance": 2 },
     { "phrase": "personal notes" },
@@ -300,8 +310,32 @@ and a per-keyword `maxEditDistance` override.
 }
 ```
 
-Keyword routes run first. If they are ambiguous or miss, semantic embedding
-routes are evaluated, followed by stickiness, escalation, complexity, and the
+A route can also list sensitive `paths` and `mcpServers`. Path matching treats
+`/` and `\\` as separators, matches the configured directory or a descendant
+without accepting sibling prefixes, and compares Windows drive/UNC paths
+case-insensitively. POSIX paths remain case-sensitive. Path matching scans
+client-supplied message text, tool results, and assistant tool-call arguments.
+
+MCP server matching is exact and case-insensitive for assistant tool calls named
+`mcp__<server>__<tool>` or `<server>__<tool>`. The server must be assigned to
+only one route. When the client sends the model's tool call and its result in
+the next request, the safe route is selected before that result is replayed to
+the model. The proxy cannot retroactively change the model that originally
+emitted the call.
+
+For best-effort information-leak prevention, set
+`autoRouting.stickiness.contentRouting` to keep the conversation on the exact
+provider/model selected by a path, MCP server, keyword, or semantic route. This
+can avoid sending later history from a local model to a public cloud model, or
+from an external custom provider to company Copilot models. Set
+`autoRouting.stickiness.contentRoutingMatchAllHistory` to re-evaluate the full
+client-supplied history in bounded chunks after sticky state expires or is
+unavailable. These settings are routing safeguards, not a confidentiality
+boundary; classifier misses, omitted client history, or cache expiry can limit
+protection.
+
+Sensitive path and MCP routes run first. If they miss, keyword routes run,
+followed by semantic embedding, tier stickiness, escalation, complexity, and the
 configured fallback. Responses expose non-sensitive routing headers such as
 `X-Proxy-Route-Reason`, `X-Proxy-Keyword-Matches`, and
 `X-Proxy-Keyword-Edit-Distance`. See
@@ -340,9 +374,9 @@ install.cmd [--debug] [--https] [--kill] [--force-login]  # Windows
 ```
 
 On macOS/Linux, reinstalling preserves the protected service configuration when
-no replacement options are supplied. Pass `--auto-routing-config FILE` to replace
-only the saved auto-routing policy. The `--kill` option only stops the current
-process before rebuilding; it does not reset service settings.
+no replacement options are supplied. Pass `--auto-routing-config FILE` to
+replace only the saved auto-routing policy. The `--kill` option only stops the
+current process before rebuilding; it does not reset service settings.
 
 Remove the installed service definition and stop its OS-managed process with:
 
@@ -691,7 +725,8 @@ not expose an unprotected listener to an untrusted network.
 - [CLI Help Overview](docs/CLI-Help-Overview.md)
 - [Local Auto-Routing](docs/auto-routing.md)
 - [API Compatibility](docs/api-compatibility.md)
-- [Session Isolation and Authentication](docs/session-isolation-and-authentication.md)
+- [Session Isolation and
+  Authentication](docs/session-isolation-and-authentication.md)
 - [Development and Publishing](docs/development.md)
 - [Third-Party Notices and RouteLLM Citation](THIRD_PARTY_NOTICES.md)
 
@@ -737,13 +772,17 @@ submitting a pull request.
 This project is licensed under the [MIT License](LICENSE).
 
 <!-- MARKDOWN LINKS & IMAGES (https://www.markdownguide.org/basic-syntax/#reference-style-links) -->
-[contributors-shield]: https://img.shields.io/github/contributors/thgossler/copilot-proxy.svg
-[contributors-url]: https://github.com/thgossler/copilot-proxy/graphs/contributors
+[contributors-shield]:
+    https://img.shields.io/github/contributors/thgossler/copilot-proxy.svg
+[contributors-url]:
+    https://github.com/thgossler/copilot-proxy/graphs/contributors
 [forks-shield]: https://img.shields.io/github/forks/thgossler/copilot-proxy.svg
 [forks-url]: https://github.com/thgossler/copilot-proxy/network/members
 [stars-shield]: https://img.shields.io/github/stars/thgossler/copilot-proxy.svg
 [stars-url]: https://github.com/thgossler/copilot-proxy/stargazers
-[issues-shield]: https://img.shields.io/github/issues/thgossler/copilot-proxy.svg
+[issues-shield]:
+    https://img.shields.io/github/issues/thgossler/copilot-proxy.svg
 [issues-url]: https://github.com/thgossler/copilot-proxy/issues
-[license-shield]: https://img.shields.io/github/license/thgossler/copilot-proxy.svg
+[license-shield]:
+    https://img.shields.io/github/license/thgossler/copilot-proxy.svg
 [license-url]: https://github.com/thgossler/copilot-proxy/blob/master/LICENSE

@@ -2,17 +2,19 @@
 
 ## Behavior
 
-When a compatible endpoint receives `model: "router"`, Copilot Proxy first selects a confident exact content route using configured keywords and optional Levenshtein matching. If that stage misses or is ambiguous, it can select an exact route with local ONNX embeddings. If no content route wins, it uses the existing local RouteLLM complexity classifier, sticky conversation state, and deterministic escalation rules to select one of three configured capability tiers.
+When a compatible endpoint receives `model: "router"`, Copilot Proxy first checks configured sensitive path prefixes across message and tool-call history. It then applies an existing sticky content target, followed by confident keyword matching and local ONNX embeddings. If no content route wins, it uses the existing local RouteLLM complexity classifier, tier stickiness, and deterministic escalation rules to select one of three configured capability tiers.
 
 The model name `router` is intentionally distinct from the GitHub Copilot SDK model ID `auto`. `auto` remains available as an upstream Copilot model option when the selected provider is Copilot and routes only among cloud models available to that SDK/account. `router` is the proxy-owned virtual model and can additionally route between Copilot cloud models and custom local OpenAI-compatible models.
 
-Keyword matching, the semantic ONNX model, and the complexity ONNX model are independently usable. The supported activation modes are:
+Path matching, MCP server matching, keyword matching, the semantic ONNX model, and the complexity ONNX model are independently usable. An optional sticky-content policy can keep a conversation on the exact provider/model target selected by a path, MCP, keyword, or semantic route. This can avoid sending an in-progress session to an unwanted provider in either direction, such as a custom provider to company Copilot models, or a local model to public cloud models.
+
+The supported activation modes are:
 
 - **No routing:** no `--auto-routing-complexity` and no `--auto-routing-content`; behavior is unchanged.
 - **Complexity-only:** `--auto-routing-complexity` loads RouteLLM and uses tier targets.
-- **Content-only:** `--auto-routing-content` evaluates configured keywords, then loads MiniLM only when a semantic route is configured. Misses and failures use the configured `fallbackTier`.
-- **Keyword-only content:** routes contain keywords but no semantic examples, so no embedding model is initialized or downloaded.
-- **Combined:** both flags are enabled; a confident keyword match wins first, then a semantic match, otherwise existing sticky/escalation/complexity behavior continues.
+- **Content-only:** `--auto-routing-content` evaluates configured paths, MCP servers, and keywords, then loads MiniLM only when a semantic route is configured. Misses and failures use the configured `fallbackTier` unless sticky content mode fails closed.
+- **Exact-match content:** routes contain paths, MCP servers, or keywords but no semantic examples, so no embedding model is initialized or downloaded.
+- **Combined:** both flags are enabled; sensitive paths and existing sticky content decisions are checked first, followed by keywords, semantic matching, and existing escalation/complexity behavior.
 
 Provider choice is independent of the routing component. Copilot-only, local-only, and mixed target sets all remain supported. Embedding-only local routing requires only the configured custom provider; an inactive tier does not cause unnecessary Copilot startup or credential requirements.
 
@@ -22,12 +24,15 @@ The strong-model win-probability concept and the `routellm/bert_gpt4_augmented` 
 
 - No prompt content is sent to a remote classifier or embedding service. RouteLLM and MiniLM both run locally in process.
 - No model is downloaded unless its corresponding routing component is enabled and no usable local bundle is available.
-- Content routing embeds the latest user message and at most one prior user turn, using configurable character and turn limits.
-- The content model is not a generative model and never sees system prompts, assistant messages, tool declarations, or attachments.
+- Content routing embeds the latest user message and at most one prior user turn by default, using configurable character and turn limits.
+- With `contentRoutingMatchAllHistory` enabled, keyword and semantic matching inspect all client-supplied conversation messages. Semantic input is processed in bounded chunks so content after the first `maxCharacters` is still evaluated.
+- The content model is not a generative model and does not see system prompts, tool declarations, or attachments. It sees assistant/tool history only when the all-history option is enabled.
 - Model updates run only when requested through the update commands.
 - No conversation history is retained beyond the bounded state needed for optional sticky routing.
 - The router does not execute tools, alter tool declarations, or replay a request with another model after an upstream error.
-- A scoring failure does not crash the proxy; it uses the configured fallback target.
+- Complexity scoring failure uses the configured fallback target. When sticky content routing is enabled and the semantic router cannot run, the request fails closed with `content_routing_unavailable` instead of falling through to another provider.
+
+Sticky content routing is a best-effort information-leak prevention measure, not a confidentiality boundary. Content classifiers can miss or disagree, the client can omit or rewrite history, and in-memory sticky state can expire or be evicted. Use provider-level controls, network boundaries, or a dedicated proxy instance when hard isolation is required.
 
 ## Endpoint Scope
 
@@ -153,9 +158,15 @@ These IDs refer to the GitHub Copilot SDK model catalog. Confirm that the signed
 
 Content routes live in the same `--auto-routing-config` JSON file as the existing complexity policy. `--auto-routing-content` enables their evaluation; it does not add a second routing file or a remote matching dependency.
 
-A route can define deterministic `keywords`, semantic `examples`, or both. Each keyword is an object with a required `phrase` and optional `maxEditDistance`; an omitted override inherits the route-level `maxEditDistance`. `minKeywordMatches` controls how many distinct configured keywords must match, and defaults to `1`.
+A route can define sensitive `paths`, `mcpServers`, deterministic `keywords`, semantic `examples`, or any combination. A path- or MCP-only route can be used without keywords or examples. Each keyword is an object with a required `phrase` and optional `maxEditDistance`; an omitted override inherits the route-level `maxEditDistance`. `minKeywordMatches` controls how many distinct configured keywords must match, and defaults to `1`.
 
 Keyword input is Unicode-normalized, case-insensitive, punctuation-delimited, stop-word filtered, and lightly stemmed. Single-word keywords are compared with prompt tokens. Multiword keywords are compared with same-length token windows. Exact matches score highest; fuzzy matching uses Levenshtein distance and the effective per-keyword limit. A value of `0` means exact matching only. The highest-confidence route wins, with `minMatchMargin` rejecting close route conflicts; an ambiguous keyword result continues to semantic routing.
+
+Sensitive paths are exact directory-prefix matches. The configured path or any descendant separated by `/` or `\\` matches, while sibling names such as `/private-copy` do not match `/private`. Windows drive and UNC paths are compared case-insensitively; POSIX-style paths are case-sensitive. The matcher normalizes separator style in both configuration and request content. If multiple routes match, the longest configured path wins; equal-length matches on different routes are treated as ambiguous.
+
+Path checks scan all non-system messages in the client-supplied request, including ordinary text, tool-result content, and assistant tool-call names and JSON arguments. This is independent of `recentUserMessages` because exact path matching is deterministic and needed to avoid losing a sensitive historical tool request.
+
+MCP server checks inspect assistant tool-call names. A configured server name matches `mcp__<server>__<tool>` or `<server>__<tool>` exactly and case-insensitively. Server names cannot contain `__` and cannot be assigned to multiple routes. A tool call produced by a model cannot be rerouted retroactively; when the client sends that call and its result in the next request, the MCP route is selected before the result is replayed to the next model and can become sticky.
 
 ```jsonc
 {
@@ -163,6 +174,11 @@ Keyword input is Unicode-normalized, case-insensitive, punctuation-delimited, st
   "target": "custom:mlx-community/Qwen4-35B-A3B-4bit",
   "minKeywordMatches": 1,
   "maxEditDistance": 1,
+  "paths": [
+    "/home/user/Private",
+    "C:\\Users\\user\\Private"
+  ],
+  "mcpServers": ["company-private"],
   "keywords": [
     { "phrase": "knowledge base", "maxEditDistance": 2 },
     { "phrase": "personal notes" },
@@ -176,19 +192,25 @@ Keyword input is Unicode-normalized, case-insensitive, punctuation-delimited, st
 }
 ```
 
-For semantic routing, the runtime builds one centroid from the route examples and compares it with an embedding of the latest user message plus one prior user turn. The highest-scoring route wins only when it clears its threshold and exceeds the next route by `minMatchMargin`; close ambiguity falls through.
+For semantic routing, the runtime builds one centroid from the route examples and compares it with an embedding of the latest user message plus one prior user turn by default. The highest-scoring route wins only when it clears its threshold and exceeds the next route by `minMatchMargin`; close ambiguity falls through.
+
+Set `autoRouting.stickiness.contentRouting` to `true` to make every winning path, MCP, keyword, or semantic target sticky for the current conversation, regardless of the route's own `sticky` value. Per-route `sticky: true` remains supported for more selective policies. An established content target is checked before keyword or semantic route evaluation, so a later general message cannot move the session to a different provider/model. A newly observed sensitive path is checked first and can replace an earlier target with the configured path target.
+
+Set `autoRouting.stickiness.contentRoutingMatchAllHistory` to `true` to evaluate all client-supplied messages when no cached content target is available. This is useful after a process restart or cache expiry. By default, only the configured recent user-message window is evaluated. Whole-history vector matching uses successive chunks capped by `contentRouting.input.maxCharacters`, so later history is not silently discarded.
 
 Decision order is:
 
-1. A confident keyword route match.
-2. A confident semantic content-route match.
-3. Existing content or tier stickiness.
-4. Retry and turn-limit escalation.
-5. RouteLLM complexity scoring.
-6. The existing `fallbackTier`.
-7. Shared provider and context-window finalization.
+1. A sensitive path route match.
+2. A configured MCP server match in assistant tool-call history.
+3. A previously selected sticky content route.
+4. A confident keyword route match.
+5. A confident semantic content-route match.
+6. Existing tier stickiness, then retry and turn-limit escalation.
+7. RouteLLM complexity scoring.
+8. The existing `fallbackTier`.
+9. Shared provider and context-window finalization.
 
-For content-only mode, misses and embedding failures go directly to `fallbackTier`. For combined mode, they continue to the existing complexity path. Content routes do not inherit low/middle/high semantics: they are exact targets and are never context-promoted. An exact target that cannot satisfy the context budget returns `context_length_exceeded`.
+For content-only mode, misses go directly to `fallbackTier`. Embedding failures also use that fallback unless sticky content routing is enabled, in which case the proxy returns `content_routing_unavailable`. For combined mode, the same distinction applies before complexity routing. Content routes do not inherit low/middle/high semantics: they are exact targets and are never context-promoted. An exact target that cannot satisfy the context budget returns `context_length_exceeded`.
 
 ## Configuration UX
 
@@ -324,9 +346,11 @@ Validation rules:
 
 - Complexity-only and combined modes require at least two distinct configured tiers when complexity is enabled.
 - Content-only mode requires at least one content route and a resolvable `fallbackTier`; it does not require two tiers.
-- Every content route requires a unique name, an exact `copilot:` or `custom:` target, and either at least two non-empty semantic examples or at least one keyword.
+- Every content route requires a unique name, an exact `copilot:` or `custom:` target, and at least one non-empty path, one MCP server, at least two non-empty semantic examples, or at least one keyword.
+- Configured paths must be non-empty and unique after separator normalization.
+- MCP server names must be non-empty, cannot contain `__`, and must not be assigned to multiple routes.
 - Keyword phrases must be unique per route. `maxEditDistance` values cannot be negative, and `minKeywordMatches` must be between 1 and the number of configured keywords.
-- Routes may combine keyword and semantic matching; keyword-only routes skip semantic centroid preparation.
+- Routes may combine path, MCP, keyword, and semantic matching; path-only, MCP-only, and keyword-only routes skip semantic centroid preparation.
 - Duplicate target models are allowed across tiers, but must not count as distinct complexity choices.
 - An absent low or middle target is omitted from complexity routing. Threshold selection uses the configured tiers that exist.
 - `fallbackTier` selects a configured middle target by default, otherwise high. It can be explicitly set to any configured tier.
@@ -469,17 +493,20 @@ System prompts and full prior assistant code are not fed into the classifier by 
 
 Resolution order is deterministic:
 
-1. If the request explicitly selects the sticky conversation ID and cached state is middle/high, retain that tier.
-2. If assistant history carries valid proxy routing metadata for the high tier, use high.
-3. If the latest user content contains a configured retry phrase, escalate directly to high.
-4. If user-turn counts exceed tier-specific limits, escalate to at least middle or high according to policy.
-5. Otherwise, score the constructed routing prompt.
-6. Select low below `lowToMiddle`, middle from `lowToMiddle` through `middleToHigh`, and high at or above `middleToHigh`.
-7. If scoring is unavailable or throws, select configured middle; if no middle target exists, select high; if neither exists, select the explicitly configured fallback among available targets.
+1. Evaluate sensitive path routes across client-supplied message and tool-call history.
+2. Evaluate configured MCP server names in assistant tool-call history.
+3. If a cached sticky content decision exists, retain its exact provider/model target.
+4. Evaluate keyword and semantic content routes against the configured history scope.
+5. If the request explicitly selects a sticky conversation ID and cached state is middle/high, retain that tier.
+6. If assistant history carries valid proxy routing metadata for the high tier, use high.
+7. If the latest user content contains a configured retry phrase, escalate directly to high.
+8. If user-turn counts exceed tier-specific limits, escalate to at least middle or high according to policy.
+9. Otherwise, score the constructed routing prompt and apply the configured thresholds.
+10. If complexity scoring is unavailable or throws, select the configured fallback tier.
 
 When fewer than three tiers are configured, thresholds are compacted without changing their semantic order. For example, low/high configurations use a single effective threshold. One-target configurations disable auto-routing with a warning.
 
-A high or escalated target remains sticky for subsequent requests when enabled. Sticky state expires after a bounded TTL, is bounded by entry count, and is never persisted to disk.
+A high, escalated, or sticky content target remains sticky for subsequent requests when enabled. Sticky state expires after a bounded TTL, is bounded by entry count, and is never persisted to disk. With `contentRoutingMatchAllHistory` enabled, an expired or evicted content decision can be reconstructed from the client-supplied history.
 
 ## Sticky Conversation Identity
 
@@ -487,11 +514,11 @@ Sticky routing uses the following identity sources, in descending priority:
 
 1. `X-Copilot-Proxy-Conversation-Id` request header.
 2. A configured OpenAI/Anthropic metadata field echoed by the client.
-3. A SHA-256 conversation-history fingerprint computed from role, normalized content, and tool-call identity, excluding attachment bytes.
+3. A sequence of SHA-256 fingerprints over the client-supplied user-message history.
 
 Do not place conversation content or hashes derived from sensitive content in logs. A client-provided ID is treated as an opaque cache key and is length-limited.
 
-Sticky routing is a convenience and escalation safeguard, not a server-side conversation authority. Full conversation history still comes from the client on each request.
+Sticky routing is a convenience and escalation safeguard, not a server-side conversation authority. Full conversation history still comes from the client on each request. Resend the full history and use a stable conversation ID for the strongest available sticky behavior.
 
 ## Provider Dispatch
 
@@ -543,7 +570,7 @@ Before headers or streaming begin, auto-routed responses expose:
 - `X-Proxy-Keyword-Edit-Distance`
 - `X-Proxy-Router-Latency-Ms`
 
-A keyword or semantic decision reports tier `content`. The reason is a bounded value such as `keyword:<route>`, `content-vector:<route>`, `score`, `retry-keyword`, `turn-limit`, `sticky`, or `fallback`.
+A path, MCP, keyword, or semantic decision reports tier `content`. The reason is a bounded value such as `path:<route>`, `mcp:<route>`, `keyword:<route>`, `content-vector:<route>`, `sticky-content`, `score`, `retry-keyword`, `turn-limit`, `sticky`, or `fallback`.
 
 Information-level routing logs include provider, tier, model, score when available, reason, and latency. Prompt text, credentials, complete conversation hashes, and upstream secrets are excluded. CORS exposes the new routing headers.
 
@@ -571,6 +598,10 @@ Information-level routing logs include provider, tier, model, score when availab
 - Retry keywords with case-insensitive matching.
 - User-turn escalation by configured tier.
 - Sticky routing from header, metadata, and history fingerprint.
+- Cross-platform POSIX, drive-letter, and UNC path matching with directory-prefix boundaries.
+- MCP server extraction from `mcp__<server>__<tool>` and `<server>__<tool>` names, including ambiguity rejection.
+- Sensitive paths in message content and JSON assistant tool-call arguments.
+- A new sensitive path or MCP signal overriding an earlier sticky content target, then retaining the safe target.
 - Sticky expiry and entry-count eviction.
 - Tokenization with `[CLS]`/`[SEP]`, truncation, attention masks, and optional token types.
 - Stable softmax and verified strong-label index selection.
@@ -587,6 +618,8 @@ Information-level routing logs include provider, tier, model, score when availab
 - Copilot target requests reach the fake `ICopilotBackend` with the resolved model.
 - OpenAI target requests reach a local fake upstream and preserve streaming.
 - OpenAI, Responses, legacy Completions, and Anthropic requests receive routing headers for `router` requests.
+- An OpenAI assistant tool-call path selects a configured safe model and remains sticky across the next request.
+- An MCP tool call and its result select the configured safe model before the result is replayed upstream.
 - `/v1/models` exposes `router` only when enabled and usable, while Copilot's catalog-provided `auto` remains independent.
 - `model: "auto"` bypasses the proxy resolver and reaches the Copilot SDK unchanged.
 - Local-only host construction does not require a started or authenticated Copilot backend.
@@ -641,6 +674,8 @@ The generated report is written to `benchmarks/auto-routing-performance-report.m
 - Fallback: configured middle, otherwise high, unless explicitly overridden
 - Retry escalation: directly to high
 - Sticky state: enabled, one-hour TTL, maximum 1,024 entries
+- Sticky content routing: disabled by default
+- Whole-history recovery for sticky content: disabled by default; uses the configured recent user-message window otherwise
 - `--update-complexity-router-model`: checks the current GitHub release bundle, installs only when needed, then starts the server
 - Model artifacts: Git LFS in the repository and separate `CopilotProxy-Complexity-Router-Model.zip` and `CopilotProxy-Content-Router-Model.zip` release assets
 

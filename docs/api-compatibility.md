@@ -136,8 +136,9 @@ corresponding data is available:
 - `X-Proxy-Keyword-Edit-Distance`
 - `X-Proxy-Router-Latency-Ms`
 
-For a keyword match, `X-Proxy-Routed-Tier` is `content` and the reason is
-`keyword:<route>`. See [Local Auto-Routing](auto-routing.md) for precedence,
+For a path, MCP, or keyword match, `X-Proxy-Routed-Tier` is `content` and the reason
+is `path:<route>`, `mcp:<route>`, or `keyword:<route>`. Reuse of an established content target reports
+`sticky-content`. See [Local Auto-Routing](auto-routing.md) for precedence,
 configuration, matching normalization, and conflict behavior.
 
 ## Stateless behavior

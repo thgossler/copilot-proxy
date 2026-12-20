@@ -20,6 +20,10 @@
     "fallbackTier": "middle",
     "stickiness": {
       "enabled": true,
+      // After a content route wins, pin the session to that exact provider/model target.
+      "contentRouting": true,
+      // Re-evaluate the complete client-supplied history in bounded chunks when rebuilding state.
+      "contentRoutingMatchAllHistory": true,
       "conversationTtl": "01:00:00",
       "maxCachedConversations": 1024
     }
@@ -39,7 +43,7 @@
       },
       "middle": {
         "provider": "copilot",
-        "model": "gpt-6.1-terra",
+        "model": "mai-code-2",
         "contextWindowTokens": 1000000
       },
       "high": {
@@ -95,6 +99,13 @@
         "contextWindowTokens": 262144,
         "minKeywordMatches": 1,
         "maxEditDistance": 1,
+        // The same sensitive route can be selected by cross-platform path prefixes.
+        "paths": [
+          "/home/user/Notes/Personal",
+          "C:\\Users\\user\\Obsidian\\KnowledgeBase"
+        ],
+        // Match tool calls named mcp__company-private__<tool> or company-private__<tool>.
+        "mcpServers": ["company-private"],
         "keywords": [
           { "phrase": "knowledge base", "maxEditDistance": 2 },
           { "phrase": "personal notes" },
@@ -113,7 +124,7 @@
         "target": "copilot:gpt-6.3-astra",
         "threshold": 0.72,
         "sticky": false,
-        "contextWindowTokens": 819200,
+        "contextWindowTokens": 1050000,
         "minKeywordMatches": 1,
         "maxEditDistance": 1,
         "keywords": [

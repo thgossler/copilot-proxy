@@ -372,7 +372,7 @@ public static class AutoRoutingConfiguration
             json
                 .Replace("\n  \"autoRouting\":", "\n  // Shared virtual model, providers, context enforcement, fallback, and stickiness.\n  \"autoRouting\":", StringComparison.Ordinal)
                 .Replace("\n  \"complexityRouting\":", "\n  // RouteLLM complexity tiers, thresholds, escalation, model, and downloads.\n  \"complexityRouting\":", StringComparison.Ordinal)
-                .Replace("\n  \"contentRouting\":", "\n  // Local embedding routes. Each exact target must have at least two examples.\n  \"contentRouting\":", StringComparison.Ordinal)
+                .Replace("\n  \"contentRouting\":", "\n  // Exact path, MCP server, keyword, and local embedding routes.\n  \"contentRouting\":", StringComparison.Ordinal)
                 .Replace("\n    \"fallbackTier\":", "\n    // Used when content routing misses/fails, and as the complexity inference fallback.\n    \"fallbackTier\":", StringComparison.Ordinal)
                 .Replace("\n    \"download\":", "\n    // Downloads missing model assets; updateModel remains separate and opt-in.\n    \"download\":", StringComparison.Ordinal)
                 .Replace("\n    \"updateModel\":", "\n    // false means use existing/downloaded assets without checking for a newer release.\n    \"updateModel\":", StringComparison.Ordinal)
@@ -407,10 +407,11 @@ public static class AutoRoutingConfiguration
         }
         if (options.Content.Routes.Count == 0)
         {
-            throw new ArgumentException("Enabled content routing requires at least one semantic route.", nameof(options));
+            throw new ArgumentException("Enabled content routing requires at least one path, MCP server, keyword, or semantic route.", nameof(options));
         }
 
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var mcpServers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var route in options.Content.Routes)
         {
             if (string.IsNullOrWhiteSpace(route.Name) || !names.Add(route.Name.Trim()))
@@ -422,9 +423,45 @@ public static class AutoRoutingConfiguration
             {
                 throw new ArgumentException($"Content route '{route.Name}' context window must be positive.", nameof(options));
             }
-            if (route.Examples.Length == 0 && route.Keywords.Length == 0)
+            if (route.Examples.Length == 0 &&
+                route.Keywords.Length == 0 &&
+                route.Paths.Length == 0 &&
+                route.McpServers.Length == 0)
             {
-                throw new ArgumentException($"Content route '{route.Name}' requires keywords or semantic examples.", nameof(options));
+                throw new ArgumentException($"Content route '{route.Name}' requires paths, MCP servers, keywords, or semantic examples.", nameof(options));
+            }
+            if (route.McpServers.Any(string.IsNullOrWhiteSpace))
+            {
+                throw new ArgumentException($"Content route '{route.Name}' MCP server names must be non-empty.", nameof(options));
+            }
+            if (route.McpServers.Any(server => server.Contains("__", StringComparison.Ordinal)))
+            {
+                throw new ArgumentException($"Content route '{route.Name}' MCP server names cannot contain '__'.", nameof(options));
+            }
+            var normalizedMcpServers = route.McpServers.Select(server => server.Trim()).ToArray();
+            if (normalizedMcpServers.Distinct(StringComparer.OrdinalIgnoreCase).Count() != route.McpServers.Length)
+            {
+                throw new ArgumentException($"Content route '{route.Name}' MCP server names must be unique.", nameof(options));
+            }
+            foreach (var server in normalizedMcpServers)
+            {
+                if (!mcpServers.Add(server))
+                {
+                    throw new ArgumentException($"Content route MCP server '{server}' cannot be assigned to multiple routes.", nameof(options));
+                }
+            }
+            if (route.Paths.Any(string.IsNullOrWhiteSpace))
+            {
+                throw new ArgumentException($"Content route '{route.Name}' paths must be non-empty.", nameof(options));
+            }
+            var normalizedPaths = route.Paths.Select(ContentPathMatcher.Normalize).ToArray();
+            if (normalizedPaths.Any(string.IsNullOrEmpty))
+            {
+                throw new ArgumentException($"Content route '{route.Name}' paths must resolve to non-empty normalized paths.", nameof(options));
+            }
+            if (normalizedPaths.Distinct(StringComparer.Ordinal).Count() != route.Paths.Length)
+            {
+                throw new ArgumentException($"Content route '{route.Name}' paths must be unique after separator normalization.", nameof(options));
             }
             if (route.Threshold < -1 || route.Threshold > 1)
             {

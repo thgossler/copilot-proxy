@@ -253,7 +253,7 @@ internal sealed class ProxyCommandLineOptions
 
     public Option<bool> AutoRoutingContent { get; } = new("--auto-routing-content")
     {
-        Description = "Enable keyword and semantic content auto-routing."
+        Description = "Enable path, MCP server, keyword, and semantic content auto-routing."
     };
 
     public Option<bool> UpdateContentRouterModel { get; } = new("--update-content-router-model")

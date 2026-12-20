@@ -195,6 +195,117 @@ public class ProxyApiIntegrationTests
     }
 
     [Fact]
+    public async Task Router_ToolCallPath_DispatchesAndRemainsSticky()
+    {
+        var options = CreateAutoRoutingOptions();
+        options.AutoRouting.Content.Enabled = true;
+        options.AutoRouting.Stickiness.ContentRouting = true;
+        options.AutoRouting.Content.Routes.Add(new AutoRoutingContentRouteOptions
+        {
+            Name = "sensitive-files",
+            Target = "custom:safe-model",
+            Paths = ["C:\\Company\\Private"]
+        });
+        var resolver = new AutoModelResolver(
+            options,
+            new FixedComplexityRouter(0.1),
+            NullLogger<AutoModelResolver>.Instance);
+        var local = new FakeOpenAiCompatibleBackend();
+        await using var host = await TestHostBuilder.StartAsync(
+            new FakeBackend(),
+            options: options,
+            autoResolver: resolver,
+            openAiBackend: local);
+        var client = host.GetTestClient();
+
+        using var firstRequest = new HttpRequestMessage(HttpMethod.Post, "/v1/chat/completions")
+        {
+            Content = new StringContent(
+                "{\"model\":\"router\",\"messages\":[{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"C:/company/private/record.json\\\"}\"}}]}]}",
+                Encoding.UTF8,
+                "application/json")
+        };
+        firstRequest.Headers.Add(AutoRoutingHttp.ConversationIdHeader, "sensitive-file-session");
+        var first = await client.SendAsync(firstRequest);
+        first.EnsureSuccessStatusCode();
+
+        using var secondRequest = new HttpRequestMessage(HttpMethod.Post, "/v1/chat/completions")
+        {
+            Content = new StringContent(
+                "{\"model\":\"router\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarize the result\"}]}",
+                Encoding.UTF8,
+                "application/json")
+        };
+        secondRequest.Headers.Add(AutoRoutingHttp.ConversationIdHeader, "sensitive-file-session");
+        var second = await client.SendAsync(secondRequest);
+
+        second.EnsureSuccessStatusCode();
+        Assert.Equal("path:sensitive-files", first.Headers.GetValues("X-Proxy-Route-Reason").Single());
+        Assert.Equal("sticky-content", second.Headers.GetValues("X-Proxy-Route-Reason").Single());
+        Assert.All(local.Requests, request => Assert.Equal("safe-model", request.Model));
+    }
+
+    [Fact]
+    public async Task Router_McpToolResult_DispatchesToSafeModelBeforeReplay()
+    {
+        var options = CreateAutoRoutingOptions();
+        options.AutoRouting.Content.Enabled = true;
+        options.AutoRouting.Stickiness.ContentRouting = true;
+        options.AutoRouting.Content.Routes.Add(new AutoRoutingContentRouteOptions
+        {
+            Name = "private-mcp",
+            Target = "custom:safe-model",
+            McpServers = ["company-private"]
+        });
+        var resolver = new AutoModelResolver(
+            options,
+            new FixedComplexityRouter(0.1),
+            NullLogger<AutoModelResolver>.Instance);
+        var local = new FakeOpenAiCompatibleBackend();
+        await using var host = await TestHostBuilder.StartAsync(
+            new FakeBackend(),
+            options: options,
+            autoResolver: resolver,
+            openAiBackend: local);
+        var body = JsonSerializer.Serialize(new
+        {
+            model = "router",
+            messages = new object[]
+            {
+                new
+                {
+                    role = "assistant",
+                    content = (string?)null,
+                    tool_calls = new[]
+                    {
+                        new
+                        {
+                            id = "call_1",
+                            type = "function",
+                            function = new
+                            {
+                                name = "mcp__company-private__lookup",
+                                arguments = "{\"id\":42}"
+                            }
+                        }
+                    }
+                },
+                new { role = "tool", tool_call_id = "call_1", content = "sensitive result" },
+                new { role = "user", content = "summarize it" }
+            }
+        });
+
+        var response = await host.GetTestClient().PostAsync(
+            "/v1/chat/completions",
+            new StringContent(body, Encoding.UTF8, "application/json"));
+
+        response.EnsureSuccessStatusCode();
+        Assert.Equal("mcp:private-mcp", response.Headers.GetValues("X-Proxy-Route-Reason").Single());
+        Assert.Equal("safe-model", Assert.Single(local.Requests).Model);
+        Assert.Contains("sensitive result", Assert.Single(local.Requests).Messages[1].Content, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Router_ModelListing_IsLocalOnlyWithoutCopilotDiscovery()
     {
         var backend = new FakeBackend();

@@ -86,6 +86,8 @@ public sealed class AutoRoutingContentRouteOptions
     public int MinKeywordMatches { get; set; } = 1;
     public int MaxEditDistance { get; set; } = 1;
     public AutoRoutingContentKeywordOptions[] Keywords { get; set; } = [];
+    public string[] Paths { get; set; } = [];
+    public string[] McpServers { get; set; } = [];
 }
 
 public sealed class AutoRoutingContentKeywordOptions
@@ -165,6 +167,8 @@ public sealed class AutoRoutingComplexityEscalationOptions
 public sealed class AutoRoutingStickinessOptions
 {
     public bool Enabled { get; set; } = true;
+    public bool ContentRouting { get; set; }
+    public bool ContentRoutingMatchAllHistory { get; set; }
     public TimeSpan ConversationTtl { get; set; } = TimeSpan.FromHours(1);
     public int MaxCachedConversations { get; set; } = 1024;
 }

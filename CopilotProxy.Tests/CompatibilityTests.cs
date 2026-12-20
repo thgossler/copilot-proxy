@@ -384,7 +384,9 @@ public class CompatibilityTests
             Assert.True(common.TryGetProperty("providers", out _));
             Assert.True(common.TryGetProperty("context", out _));
             Assert.True(common.TryGetProperty("fallbackTier", out _));
-            Assert.True(common.TryGetProperty("stickiness", out _));
+            Assert.True(common.TryGetProperty("stickiness", out var stickiness));
+            Assert.True(stickiness.TryGetProperty("contentRouting", out _));
+            Assert.True(stickiness.TryGetProperty("contentRoutingMatchAllHistory", out _));
 
             var complexity = generated.RootElement.GetProperty("complexityRouting");
             Assert.True(complexity.TryGetProperty("enabled", out _));
@@ -797,6 +799,118 @@ public class CompatibilityTests
                 })));
     }
 
+    [Theory]
+    [InlineData("C:\\Company\\Sensitive", "read C:/company/sensitive/file.txt", true)]
+    [InlineData("C:\\Company\\Sensitive", "read C:/company/sensitive-copy/file.txt", false)]
+    [InlineData("\\\\server\\Sensitive", "read //SERVER/sensitive/file.txt", true)]
+    [InlineData("/company/sensitive", "read \\company\\sensitive\\file.txt", true)]
+    [InlineData("/company/sensitive", "read /Company/sensitive/file.txt", false)]
+    public void ContentPathMatcher_NormalizesSeparatorsAndOsPathCase(
+        string configuredPath,
+        string requestText,
+        bool shouldMatch)
+    {
+        var options = CreateContentOptions(new AutoRoutingContentRouteOptions
+        {
+            Name = "safe-content",
+            Target = "custom:safe-model",
+            Paths = [configuredPath]
+        });
+
+        var match = ContentPathMatcher.Match(
+            [new AutoRoutingHistoryMessage("user", requestText)],
+            options);
+
+        Assert.Equal(shouldMatch, match != null);
+    }
+
+    [Theory]
+    [InlineData("mcp__finance__search", "finance")]
+    [InlineData("Finance__search", "Finance")]
+    [InlineData("read_file", null)]
+    public void ContentMcpMatcher_ParsesServerConvention(string toolName, string? expectedServer)
+    {
+        Assert.Equal(expectedServer, ContentMcpMatcher.ParseServerName(toolName));
+    }
+
+    [Fact]
+    public void ContentMcpMatcher_MatchesConfiguredServerCaseInsensitively()
+    {
+        var options = CreateContentOptions(new AutoRoutingContentRouteOptions
+        {
+            Name = "company-systems",
+            Target = "custom:safe-model",
+            McpServers = ["Finance"]
+        });
+
+        var match = ContentMcpMatcher.Match(
+        [
+            new AutoRoutingHistoryMessage(
+                "assistant",
+                string.Empty,
+                [new AutoRoutingHistoryToolCall("mcp__finance__search", "{}")])
+        ],
+        options);
+
+        Assert.NotNull(match);
+        Assert.Equal("company-systems", match.RouteName);
+        Assert.Equal("Finance", match.ServerName);
+    }
+
+    [Fact]
+    public void ContentMcpMatcher_RejectsAmbiguousServerRoutes()
+    {
+        var options = CreateContentOptions(
+            new AutoRoutingContentRouteOptions
+            {
+                Name = "first",
+                Target = "custom:first-model",
+                McpServers = ["finance"]
+            },
+            new AutoRoutingContentRouteOptions
+            {
+                Name = "second",
+                Target = "copilot:second-model",
+                McpServers = ["finance"]
+            });
+
+        var match = ContentMcpMatcher.Match(
+        [
+            new AutoRoutingHistoryMessage(
+                "assistant",
+                string.Empty,
+                [new AutoRoutingHistoryToolCall("finance__search", "{}")])
+        ],
+        options);
+
+        Assert.Null(match);
+    }
+
+    [Fact]
+    public void ContentPathMatcher_PrefersMostSpecificConfiguredPath()
+    {
+        var options = CreateContentOptions(
+            new AutoRoutingContentRouteOptions
+            {
+                Name = "company",
+                Target = "custom:company-model",
+                Paths = ["/company"]
+            },
+            new AutoRoutingContentRouteOptions
+            {
+                Name = "private",
+                Target = "copilot:private-model",
+                Paths = ["/company/private"]
+            });
+
+        var match = ContentPathMatcher.Match(
+            [new AutoRoutingHistoryMessage("user", "Read /company/private/people.json")],
+            options);
+
+        Assert.NotNull(match);
+        Assert.Equal("private", match.RouteName);
+    }
+
     [Fact]
     public void AutoRoutingConfiguration_ValidatesKeywordRoutes()
     {
@@ -833,6 +947,75 @@ public class CompatibilityTests
         options.Content.Routes[0].MinKeywordMatches = 2;
         var exception = Assert.Throws<ArgumentException>(() => AutoRoutingConfiguration.Validate(options));
         Assert.Contains("MinKeywordMatches", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AutoRoutingConfiguration_AllowsPathOnlyRoutesAndRejectsNormalizedDuplicates()
+    {
+        var route = new AutoRoutingContentRouteOptions
+        {
+            Name = "sensitive-files",
+            Target = "custom:safe-model",
+            Paths = ["C:\\Company\\Private"]
+        };
+        var options = new AutoRoutingOptions
+        {
+            Complexity = new AutoRoutingComplexityOptions { Enabled = false },
+            ComplexityTargets = new AutoRoutingComplexityTargetsOptions
+            {
+                Middle = new AutoRoutingTarget { Provider = "copilot", Model = "fallback" }
+            },
+            Content = new AutoRoutingContentOptions
+            {
+                Enabled = true,
+                Routes = [route]
+            },
+            Providers = new AutoRoutingProviderOptions
+            {
+                Custom = new AutoRoutingCustomProviderOptions { BaseUrl = "http://localhost:8000" }
+            }
+        };
+
+        AutoRoutingConfiguration.Validate(options);
+
+        route.Paths = ["C:\\Company\\Private", "C:/Company/Private"];
+        var exception = Assert.Throws<ArgumentException>(() => AutoRoutingConfiguration.Validate(options));
+        Assert.Contains("unique after separator normalization", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AutoRoutingConfiguration_RejectsDuplicateMcpServerAssignments()
+    {
+        var options = new AutoRoutingOptions
+        {
+            Complexity = new AutoRoutingComplexityOptions { Enabled = false },
+            ComplexityTargets = new AutoRoutingComplexityTargetsOptions
+            {
+                Middle = new AutoRoutingTarget { Provider = "copilot", Model = "fallback" }
+            },
+            Content = new AutoRoutingContentOptions
+            {
+                Enabled = true,
+                Routes =
+                [
+                    new AutoRoutingContentRouteOptions
+                    {
+                        Name = "first",
+                        Target = "copilot:first-model",
+                        McpServers = ["Finance"]
+                    },
+                    new AutoRoutingContentRouteOptions
+                    {
+                        Name = "second",
+                        Target = "copilot:second-model",
+                        McpServers = ["finance"]
+                    }
+                ]
+            }
+        };
+
+        var exception = Assert.Throws<ArgumentException>(() => AutoRoutingConfiguration.Validate(options));
+        Assert.Contains("cannot be assigned to multiple routes", exception.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -999,6 +1182,378 @@ public class CompatibilityTests
         Assert.False(first.Sticky);
         Assert.Equal("score", second.Reason);
         Assert.Equal(AutoRoutingComplexityTier.High, second.Tier);
+    }
+
+    [Theory]
+    [InlineData("custom", "local-model", AutoRoutingProvider.Custom)]
+    [InlineData("copilot", "company-cloud-model", AutoRoutingProvider.Copilot)]
+    public async Task AutoModelResolver_StickyContentMatch_PinsConfiguredProviderAndModel(
+        string provider,
+        string model,
+        AutoRoutingProvider expectedProvider)
+    {
+        var content = new FakeContentVectorRouter(new ContentRouteMatch(
+            "sensitive-content",
+            new AutoRoutingTarget { Provider = provider, Model = model },
+            1_000_000,
+            0.95,
+            Sticky: false,
+            Latency: TimeSpan.Zero));
+        var resolver = CreateAutoResolver(
+            new FakeComplexityRouter(0.1),
+            content,
+            options => options.AutoRouting.Stickiness.ContentRouting = true);
+
+        var first = await resolver.ResolveAsync(
+            new AutoRoutingResolutionRequest(
+                [new AutoRoutingHistoryMessage("user", "Search sensitive company records")],
+                "sticky-content-provider",
+                false),
+            CancellationToken.None);
+        content.Match = null;
+        var second = await resolver.ResolveAsync(
+            new AutoRoutingResolutionRequest(
+                [new AutoRoutingHistoryMessage("user", "Summarize that for me")],
+                "sticky-content-provider",
+                false),
+            CancellationToken.None);
+
+        Assert.True(first.Sticky);
+        Assert.Equal(expectedProvider, first.Target.Provider);
+        Assert.Equal(model, first.Target.Model);
+        Assert.Equal("sticky-content", second.Reason);
+        Assert.Equal(expectedProvider, second.Target.Provider);
+        Assert.Equal(model, second.Target.Model);
+        Assert.Equal("sensitive-content", second.ContentRoute);
+    }
+
+    [Theory]
+    [InlineData(true, "knowledge-model", "keyword:knowledge-base")]
+    [InlineData(false, "small", "score")]
+    public async Task AutoModelResolver_ContentStickiness_AllHistoryFlagControlsKeywordScope(
+        bool matchAllHistory,
+        string expectedModel,
+        string expectedReason)
+    {
+        var content = new FakeContentVectorRouter();
+        var resolver = CreateAutoResolver(
+            new FakeComplexityRouter(0.1),
+            content,
+            options =>
+            {
+                options.AutoRouting.Stickiness.ContentRouting = true;
+                options.AutoRouting.Stickiness.ContentRoutingMatchAllHistory = matchAllHistory;
+                options.AutoRouting.Content.Input.RecentUserMessages = 1;
+                options.AutoRouting.Content.Routes.Add(new AutoRoutingContentRouteOptions
+                {
+                    Name = "knowledge-base",
+                    Target = "custom:knowledge-model",
+                    Keywords = [new AutoRoutingContentKeywordOptions { Phrase = "personal knowledge base" }]
+                });
+            });
+
+        var decision = await resolver.ResolveAsync(
+            new AutoRoutingResolutionRequest(
+            [
+                new AutoRoutingHistoryMessage("assistant", "The personal knowledge base says the requested record is confidential."),
+                new AutoRoutingHistoryMessage("user", "Now summarize the result briefly")
+            ],
+            null,
+            false),
+            CancellationToken.None);
+
+        Assert.Equal(expectedModel, decision.Target.Model);
+        Assert.Equal(expectedReason, decision.Reason);
+    }
+
+    [Theory]
+    [InlineData(true, "old vector context\nlatest user turn")]
+    [InlineData(false, "latest user turn")]
+    public async Task AutoModelResolver_ContentStickiness_AllHistoryFlagControlsVectorScope(
+        bool matchAllHistory,
+        string expectedInput)
+    {
+        var content = new FakeContentVectorRouter();
+        var resolver = CreateAutoResolver(
+            new FakeComplexityRouter(0.1),
+            content,
+            options =>
+            {
+                options.AutoRouting.Stickiness.ContentRouting = true;
+                options.AutoRouting.Stickiness.ContentRoutingMatchAllHistory = matchAllHistory;
+                options.AutoRouting.Content.Input.RecentUserMessages = 1;
+            });
+
+        await resolver.ResolveAsync(
+            new AutoRoutingResolutionRequest(
+            [
+                new AutoRoutingHistoryMessage("assistant", "old vector context"),
+                new AutoRoutingHistoryMessage("user", "latest user turn")
+            ],
+            null,
+            false),
+            CancellationToken.None);
+
+        Assert.Equal(expectedInput, content.LastInput);
+    }
+
+    [Fact]
+    public async Task AutoModelResolver_ContentStickiness_AllHistoryScansBeyondCharacterLimit()
+    {
+        var content = new FakeContentVectorRouter();
+        var resolver = CreateAutoResolver(
+            new FakeComplexityRouter(0.1),
+            content,
+            options =>
+            {
+                options.AutoRouting.Stickiness.ContentRouting = true;
+                options.AutoRouting.Stickiness.ContentRoutingMatchAllHistory = true;
+                options.AutoRouting.Content.Input.MaxCharacters = 4;
+            });
+
+        await resolver.ResolveAsync(
+            new AutoRoutingResolutionRequest(
+                [new AutoRoutingHistoryMessage("user", "abcdefghij")],
+                null,
+                false),
+            CancellationToken.None);
+
+        Assert.Equal(["abcd", "efgh", "ij"], content.Inputs);
+    }
+
+    [Fact]
+    public async Task AutoModelResolver_StickyContentRouting_FailsClosedWhenSemanticRouterFails()
+    {
+        var resolver = CreateAutoResolver(
+            new FakeComplexityRouter(0.1),
+            new FakeContentVectorRouter(exception: new InvalidOperationException("embedding failed")),
+            options => options.AutoRouting.Stickiness.ContentRouting = true);
+
+        var exception = await Assert.ThrowsAsync<ApiException>(() => resolver.ResolveAsync(
+            new AutoRoutingResolutionRequest(
+                [new AutoRoutingHistoryMessage("user", "Potentially sensitive content")],
+                "sticky-content-failure",
+                false),
+            CancellationToken.None));
+
+        Assert.Equal(503, exception.StatusCode);
+        Assert.Equal("content_routing_unavailable", exception.Code);
+    }
+
+    [Fact]
+    public async Task AutoModelResolver_PathInAssistantToolCall_RoutesAndRemainsSticky()
+    {
+        var resolver = CreateAutoResolver(
+            new FakeComplexityRouter(0.9),
+            new FakeContentVectorRouter(),
+            configure: options =>
+            {
+                options.AutoRouting.Stickiness.ContentRouting = true;
+                options.AutoRouting.Content.Routes.Add(new AutoRoutingContentRouteOptions
+                {
+                    Name = "sensitive-files",
+                    Target = "custom:safe-local-model",
+                    Paths = ["C:\\Company\\Private"]
+                });
+            });
+
+        var first = await resolver.ResolveAsync(
+            new AutoRoutingResolutionRequest(
+            [
+                new AutoRoutingHistoryMessage("user", "Read the employee record"),
+                new AutoRoutingHistoryMessage(
+                    "assistant",
+                    string.Empty,
+                    [new AutoRoutingHistoryToolCall(
+                        "read_file",
+                        JsonSerializer.Serialize(new { path = @"c:\company\private\employee.json" }))])
+            ],
+            "path-tool-call",
+            true),
+            CancellationToken.None);
+        var second = await resolver.ResolveAsync(
+            new AutoRoutingResolutionRequest(
+                [new AutoRoutingHistoryMessage("user", "Summarize the result")],
+                "path-tool-call",
+                false),
+            CancellationToken.None);
+
+        Assert.Equal("path:sensitive-files", first.Reason);
+        Assert.Equal("safe-local-model", first.Target.Model);
+        Assert.True(first.Sticky);
+        Assert.Equal("sticky-content", second.Reason);
+        Assert.Equal("safe-local-model", second.Target.Model);
+    }
+
+    [Fact]
+    public async Task AutoModelResolver_McpToolCall_RoutesBeforeToolResultAndRemainsSticky()
+    {
+        var resolver = CreateAutoResolver(
+            new FakeComplexityRouter(0.9),
+            new FakeContentVectorRouter(),
+            configure: options =>
+            {
+                options.AutoRouting.Stickiness.ContentRouting = true;
+                options.AutoRouting.Content.Routes.Add(new AutoRoutingContentRouteOptions
+                {
+                    Name = "external-research",
+                    Target = "copilot:cloud-research-model",
+                    Keywords = [new AutoRoutingContentKeywordOptions { Phrase = "external research" }]
+                });
+                options.AutoRouting.Content.Routes.Add(new AutoRoutingContentRouteOptions
+                {
+                    Name = "private-mcp",
+                    Target = "custom:safe-model",
+                    McpServers = ["company-private"]
+                });
+            });
+
+        var initial = await resolver.ResolveAsync(
+            new AutoRoutingResolutionRequest(
+                [new AutoRoutingHistoryMessage("user", "Run external research")],
+                "private-mcp-session",
+                false),
+            CancellationToken.None);
+        var first = await resolver.ResolveAsync(
+            new AutoRoutingResolutionRequest(
+            [
+                new AutoRoutingHistoryMessage(
+                    "assistant",
+                    string.Empty,
+                    [new AutoRoutingHistoryToolCall("mcp__company-private__lookup", "{\"id\":42}")]),
+                new AutoRoutingHistoryMessage("tool", "Sensitive MCP result")
+            ],
+            "private-mcp-session",
+            false),
+            CancellationToken.None);
+        var second = await resolver.ResolveAsync(
+            new AutoRoutingResolutionRequest(
+                [new AutoRoutingHistoryMessage("user", "Summarize the result")],
+                "private-mcp-session",
+                false),
+            CancellationToken.None);
+
+        Assert.Equal("cloud-research-model", initial.Target.Model);
+        Assert.Equal("mcp:private-mcp", first.Reason);
+        Assert.Equal("safe-model", first.Target.Model);
+        Assert.True(first.Sticky);
+        Assert.Equal("sticky-content", second.Reason);
+        Assert.Equal("safe-model", second.Target.Model);
+    }
+
+    [Fact]
+    public async Task AutoModelResolver_NewSensitivePath_OverridesEarlierStickyContentTarget()
+    {
+        var resolver = CreateAutoResolver(
+            new FakeComplexityRouter(0.9),
+            new FakeContentVectorRouter(),
+            configure: options =>
+            {
+                options.AutoRouting.Stickiness.ContentRouting = true;
+                options.AutoRouting.Content.Routes.Add(new AutoRoutingContentRouteOptions
+                {
+                    Name = "external-research",
+                    Target = "copilot:cloud-research-model",
+                    Keywords = [new AutoRoutingContentKeywordOptions { Phrase = "external research" }]
+                });
+                options.AutoRouting.Content.Routes.Add(new AutoRoutingContentRouteOptions
+                {
+                    Name = "private-files",
+                    Target = "custom:safe-model",
+                    Paths = ["/company/private"]
+                });
+            });
+
+        var first = await resolver.ResolveAsync(
+            new AutoRoutingResolutionRequest(
+                [new AutoRoutingHistoryMessage("user", "Run external research")],
+                "path-override",
+                false),
+            CancellationToken.None);
+        var switched = await resolver.ResolveAsync(
+            new AutoRoutingResolutionRequest(
+                [
+                    new AutoRoutingHistoryMessage("user", "Run external research"),
+                    new AutoRoutingHistoryMessage("user", "Read /company/private/record.txt")
+                ],
+                "path-override",
+                false),
+            CancellationToken.None);
+        var sticky = await resolver.ResolveAsync(
+            new AutoRoutingResolutionRequest(
+                [new AutoRoutingHistoryMessage("user", "Summarize it")],
+                "path-override",
+                false),
+            CancellationToken.None);
+
+        Assert.Equal("cloud-research-model", first.Target.Model);
+        Assert.Equal("path:private-files", switched.Reason);
+        Assert.Equal("safe-model", switched.Target.Model);
+        Assert.Equal("sticky-content", sticky.Reason);
+        Assert.Equal("safe-model", sticky.Target.Model);
+    }
+
+    [Fact]
+    public async Task AutoModelResolver_PathInUserRequest_BypassesCloudKeywordRoute()
+    {
+        var resolver = CreateAutoResolver(
+            new FakeComplexityRouter(0.9),
+            new FakeContentVectorRouter(),
+            configure: options =>
+            {
+                options.AutoRouting.Content.Routes.Add(new AutoRoutingContentRouteOptions
+                {
+                    Name = "cloud-research",
+                    Target = "copilot:cloud-model",
+                    Keywords = [new AutoRoutingContentKeywordOptions { Phrase = "research" }]
+                });
+                options.AutoRouting.Content.Routes.Add(new AutoRoutingContentRouteOptions
+                {
+                    Name = "private-files",
+                    Target = "custom:safe-model",
+                    Paths = ["C:\\Company\\Private"]
+                });
+            });
+
+        var decision = await resolver.ResolveAsync(
+            new AutoRoutingResolutionRequest(
+                [new AutoRoutingHistoryMessage("user", "Research C:/company/private/strategy.docx")],
+                null,
+                false),
+            CancellationToken.None);
+
+        Assert.Equal("path:private-files", decision.Reason);
+        Assert.Equal(AutoRoutingProvider.Custom, decision.Target.Provider);
+    }
+
+    [Fact]
+    public void AutoRoutingResolutionRequest_FromChatRequest_PreservesToolCallArguments()
+    {
+        var request = new CopilotChatRequest
+        {
+            Model = "router",
+            Messages =
+            [
+                new ChatMessage
+                {
+                    Role = "assistant",
+                    ToolCalls =
+                    [
+                        new CopilotToolCall
+                        {
+                            Name = "read_file",
+                            ArgumentsJson = "{\"path\":\"/company/private/record.txt\"}"
+                        }
+                    ]
+                }
+            ]
+        };
+
+        var routingRequest = AutoRoutingResolutionRequest.FromChatRequest(request);
+
+        var call = Assert.Single(Assert.Single(routingRequest.Messages).ToolCalls!);
+        Assert.Equal("read_file", call.Name);
+        Assert.Contains("/company/private/record.txt", call.ArgumentsJson, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1762,14 +2317,19 @@ public class CompatibilityTests
         Assert.Null(options.Providers.Custom.BearerToken);
         Assert.True(options.ComplexityRoutingEnabled);
         Assert.True(options.ContentRoutingEnabled);
+        Assert.True(options.Stickiness.ContentRouting);
+        Assert.True(options.Stickiness.ContentRoutingMatchAllHistory);
         Assert.True(options.ComplexityDownload.Enabled);
         Assert.True(options.Content.Download.Enabled);
         Assert.False(options.UpdateComplexityRouterModel);
         Assert.False(options.Content.UpdateModel);
         Assert.Equal("gpt-6-luna", options.ComplexityTargets.Low?.Model);
         Assert.Equal(1000000, options.ComplexityTargets.Low?.ContextWindowTokens);
-        Assert.Equal("gpt-6.1-terra", options.ComplexityTargets.Middle?.Model);
+        Assert.Equal("mai-code-2", options.ComplexityTargets.Middle?.Model);
         Assert.Equal(1000000, options.ComplexityTargets.Middle?.ContextWindowTokens);
+        Assert.Equal(["/home/user/Private", "C:/Users/user/Private"],
+            options.Content.Routes[0].Paths.Select(ContentPathMatcher.Normalize));
+        Assert.Equal(["company-private"], options.Content.Routes[0].McpServers);
         Assert.Equal("claude-opus-5.5", options.ComplexityTargets.High?.Model);
         Assert.Equal(1000000, options.ComplexityTargets.High?.ContextWindowTokens);
         Assert.Collection(options.Content.Routes,
@@ -3460,10 +4020,12 @@ public class CompatibilityTests
         public bool IsAvailable => _exception == null;
         public ContentRouteMatch? Match { get; set; }
         public string? LastInput { get; private set; }
+        public List<string> Inputs { get; } = [];
 
         public Task<ContentRouteMatch?> MatchAsync(string text, CancellationToken cancellationToken)
         {
             LastInput = text;
+            Inputs.Add(text);
             if (_exception != null)
             {
                 throw _exception;
