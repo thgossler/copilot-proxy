@@ -878,6 +878,48 @@ public class ProxyApiIntegrationTests
     }
 
     [Fact]
+    public async Task AnthropicMessages_Safeguards_EmitClassifierResults()
+    {
+        CopilotChatRequest? captured = null;
+        await using var host = await TestHostBuilder.StartAsync(new FakeBackend
+        {
+            ChatResultFactory = request =>
+            {
+                captured = request;
+                return new CopilotChatResult
+                {
+                    Model = request.Model!,
+                    ToolCalls = [new CopilotToolCall { ToolCallId = "toolu_safe", Name = "Read", ArgumentsJson = "{}" }],
+                    SafeguardResults = [new CopilotSafeguardResult("toolu_safe", false)],
+                    StopReason = "tool_calls"
+                };
+            }
+        });
+
+        var response = await host.GetTestClient().PostAsJsonAsync("/v1/messages", new
+        {
+            model = "model-a",
+            max_tokens = 128,
+            messages = new[] { new { role = "user", content = "Read the project" } },
+            safeguards = new[]
+            {
+                new
+                {
+                    type = "dangerous_tool_use",
+                    classifier_context = new { permission_mode = "auto" }
+                }
+            }
+        });
+
+        response.EnsureSuccessStatusCode();
+        var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var safeguard = Assert.Single(body.RootElement.GetProperty("safeguard_results").EnumerateArray());
+        var toolUse = safeguard.GetProperty("status").GetProperty("tool_uses").GetProperty("toolu_safe");
+        Assert.Equal("not_flagged", toolUse.GetProperty("outcome").GetString());
+        Assert.NotNull(captured?.AnthropicSafeguards);
+    }
+
+    [Fact]
     public async Task ReasoningModel_AnthropicMessages_ForwardsModelAndConfiguration()
     {
         CopilotChatRequest? captured = null;
@@ -991,6 +1033,36 @@ public class ProxyApiIntegrationTests
         Assert.Contains("event: content_block_stop", body, StringComparison.Ordinal);
         Assert.Contains("event: message_delta", body, StringComparison.Ordinal);
         Assert.Contains("event: message_stop", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AnthropicMessages_Streaming_EmitsSafeguardResults()
+    {
+        await using var host = await TestHostBuilder.StartAsync(new FakeBackend
+        {
+            ChatResultFactory = request => new CopilotChatResult
+            {
+                Model = request.Model!,
+                ToolCalls = [new CopilotToolCall { ToolCallId = "toolu_safe", Name = "Read", ArgumentsJson = "{}" }],
+                SafeguardResults = [new CopilotSafeguardResult("toolu_safe", false)],
+                StopReason = "tool_calls"
+            }
+        });
+
+        var response = await host.GetTestClient().PostAsJsonAsync("/v1/messages", new
+        {
+            model = "model-a",
+            max_tokens = 128,
+            stream = true,
+            messages = new[] { new { role = "user", content = "Read the project" } },
+            safeguards = new[] { new { type = "dangerous_tool_use" } }
+        });
+
+        response.EnsureSuccessStatusCode();
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Contains("\"safeguard_results\"", body, StringComparison.Ordinal);
+        Assert.Contains("\"toolu_safe\"", body, StringComparison.Ordinal);
+        Assert.Contains("\"outcome\":\"not_flagged\"", body, StringComparison.Ordinal);
     }
 
     [Fact]

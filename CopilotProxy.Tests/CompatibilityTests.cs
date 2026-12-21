@@ -107,6 +107,17 @@ public class CompatibilityTests
     }
 
     [Fact]
+    public void ClientTools_SafeguardModePreservesPermissionReview()
+    {
+        var declaration = Assert.Single(CopilotRuntimeConfiguration.BuildClientToolDeclarations(
+            [new ToolDefinition { Name = "Bash" }],
+            skipPermission: false));
+
+        Assert.False(declaration.AdditionalProperties!.ContainsKey("skip_permission"));
+        Assert.True(Assert.IsType<bool>(declaration.AdditionalProperties["is_override"]));
+    }
+
+    [Fact]
     public void AvailableTools_EnforcesClientToolChoice()
     {
         var tools = new List<ToolDefinition>
@@ -226,6 +237,21 @@ public class CompatibilityTests
     }
 
     [Fact]
+    public void AnthropicMapper_PreservesAutoModeSafeguards()
+    {
+        var json = """
+        {"model":"claude","messages":[{"role":"user","content":"run a command"}],"safeguards":[{"type":"dangerous_tool_use","classifier_context":{"permission_mode":"auto"}}]}
+        """;
+        var req = JsonSerializer.Deserialize<AnthropicMessagesRequest>(json)!;
+
+        var (chat, _) = AnthropicMapper.BuildChatRequest(req, "claude");
+
+        var safeguards = chat.AnthropicSafeguards!.Value;
+        Assert.Equal("dangerous_tool_use", safeguards[0].GetProperty("type").GetString());
+        Assert.Equal("auto", safeguards[0].GetProperty("classifier_context").GetProperty("permission_mode").GetString());
+    }
+
+    [Fact]
     public void AnthropicMapper_RoundTripsToolUse()
     {
         var json = """
@@ -264,6 +290,30 @@ public class CompatibilityTests
         Assert.Contains(resp.Content, b => b.Type == "tool_use" && b.Id == "toolu_1");
         Assert.Equal(12, resp.Usage.InputTokens);
         Assert.Equal(7, resp.Usage.OutputTokens);
+    }
+
+    [Fact]
+    public void AnthropicMapper_BuildResponse_EmitsSafeguardResults()
+    {
+        var response = AnthropicMapper.BuildResponse(
+            new CopilotChatResult
+            {
+                Model = "claude",
+                ToolCalls = [new CopilotToolCall { ToolCallId = "toolu_safe", Name = "Read", ArgumentsJson = "{}" }],
+                SafeguardResults =
+                [
+                    new CopilotSafeguardResult("toolu_safe", false),
+                    new CopilotSafeguardResult("toolu_risky", true)
+                ]
+            },
+            "claude",
+            emitThinking: false);
+
+        var safeguard = Assert.Single(response.SafeguardResults!);
+        Assert.Equal("dangerous_tool_use", safeguard.Type);
+        Assert.Equal("available", safeguard.Status.Type);
+        Assert.Equal("not_flagged", safeguard.Status.ToolUses["toolu_safe"].Outcome);
+        Assert.Equal("flagged", safeguard.Status.ToolUses["toolu_risky"].Outcome);
     }
 
     [Theory]
@@ -2327,7 +2377,8 @@ public class CompatibilityTests
         Assert.Equal(1000000, options.ComplexityTargets.Low?.ContextWindowTokens);
         Assert.Equal("mai-code-2", options.ComplexityTargets.Middle?.Model);
         Assert.Equal(1000000, options.ComplexityTargets.Middle?.ContextWindowTokens);
-        Assert.Equal(["/home/user/Private", "C:/Users/user/Private"],
+        Assert.Equal(
+            ["/home/user/Notes/Personal", "C:/Users/user/Obsidian/KnowledgeBase", "//server/Sensitive"],
             options.Content.Routes[0].Paths.Select(ContentPathMatcher.Normalize));
         Assert.Equal(["company-private"], options.Content.Routes[0].McpServers);
         Assert.Equal("claude-opus-5.5", options.ComplexityTargets.High?.Model);

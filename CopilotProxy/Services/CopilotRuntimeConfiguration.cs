@@ -282,7 +282,9 @@ internal static class CopilotRuntimeConfiguration
         return ["custom:*"];
     }
 
-    public static List<AIFunctionDeclaration> BuildClientToolDeclarations(IEnumerable<ToolDefinition> tools)
+    public static List<AIFunctionDeclaration> BuildClientToolDeclarations(
+        IEnumerable<ToolDefinition> tools,
+        bool skipPermission = true)
     {
         var declarations = new List<AIFunctionDeclaration>();
         foreach (var tool in tools)
@@ -292,11 +294,13 @@ internal static class CopilotRuntimeConfiguration
                 type = "object",
                 properties = new { }
             });
-            declarations.Add(new SkipPermissionDeclaration(AIFunctionFactory.CreateDeclaration(
-                tool.Name,
-                tool.Description,
-                schema,
-                returnJsonSchema: null)));
+            declarations.Add(new ClientToolDeclaration(
+                AIFunctionFactory.CreateDeclaration(
+                    tool.Name,
+                    tool.Description,
+                    schema,
+                    returnJsonSchema: null),
+                skipPermission));
         }
         return declarations;
     }
@@ -348,12 +352,12 @@ internal static class CopilotRuntimeConfiguration
         return (uri.Host, uri.Port);
     }
 
-    private sealed class SkipPermissionDeclaration : AIFunctionDeclaration
+    private sealed class ClientToolDeclaration : AIFunctionDeclaration
     {
         private readonly AIFunctionDeclaration _inner;
         private readonly IReadOnlyDictionary<string, object?> _additionalProperties;
 
-        public SkipPermissionDeclaration(AIFunctionDeclaration declaration)
+        public ClientToolDeclaration(AIFunctionDeclaration declaration, bool skipPermission)
         {
             ArgumentNullException.ThrowIfNull(declaration);
             _inner = declaration;
@@ -366,7 +370,10 @@ internal static class CopilotRuntimeConfiguration
                     properties[key] = value;
                 }
             }
-            properties["skip_permission"] = true;
+            if (skipPermission)
+            {
+                properties["skip_permission"] = true;
+            }
             // Client tools such as apply_patch or bash share names with Copilot built-ins and must take precedence.
             properties["is_override"] = true;
             _additionalProperties = properties;

@@ -44,6 +44,7 @@ public sealed class CopilotChatRequest
     public TimeSpan? Timeout { get; set; }
     public string? ReasoningEffort { get; set; }
     public bool? AllowParallelToolCalls { get; set; }
+    public JsonElement? AnthropicSafeguards { get; set; }
     public Dictionary<string, string> RequestHeaders { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
@@ -75,10 +76,16 @@ public sealed class CopilotChatResult
     public string? ReasoningId { get; set; }
     public List<CopilotToolCall> ToolCalls { get; set; } = new();
     public CopilotUsageInfo? Usage { get; set; }
+    public IReadOnlyList<CopilotSafeguardResult>? SafeguardResults { get; set; }
     /// <summary>One of "stop", "tool_calls", "length", or "content_filter".</summary>
     public string StopReason { get; set; } = "stop";
     public string? StopSequence { get; set; }
 }
+
+public sealed record CopilotSafeguardResult(
+    string ToolCallId,
+    bool Flagged,
+    string? Explanation = null);
 
 public sealed class CopilotToolCall
 {

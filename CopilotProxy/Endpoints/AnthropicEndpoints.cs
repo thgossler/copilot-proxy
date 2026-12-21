@@ -295,14 +295,19 @@ public static class AnthropicEndpoints
         CloseBlock(activeBlockIndex);
         var stopReason = AnthropicMapper.MapStopReason(result.StopReason, result.StopSequence, result.ToolCalls.Count > 0);
         var anthropicUsage = AnthropicMapper.MapUsage(usage);
+        var finalDelta = new Dictionary<string, object?>
+        {
+            ["stop_reason"] = stopReason,
+            ["stop_sequence"] = stopReason == "stop_sequence" ? result.StopSequence : null
+        };
+        if (result.SafeguardResults != null)
+        {
+            finalDelta["safeguard_results"] = AnthropicMapper.MapSafeguardResults(result.SafeguardResults);
+        }
         sse.Send("message_delta", new
         {
             type = "message_delta",
-            delta = new
-            {
-                stop_reason = stopReason,
-                stop_sequence = stopReason == "stop_sequence" ? result.StopSequence : null
-            },
+            delta = finalDelta,
             usage = new
             {
                 input_tokens = anthropicUsage.InputTokens,

@@ -8,7 +8,7 @@
 | `/v1/chat/completions`      | Buffered and streaming chat, tools, images, sampling, usage, and errors. |
 | `/v1/completions`           | Legacy single-prompt completions, buffered and streaming. |
 | `/v1/responses`             | Buffered and streaming Responses API, reasoning items, and function calls. |
-| `/v1/messages`              | Anthropic Messages API, thinking, tools, images, and streaming. |
+| `/v1/messages`              | Anthropic Messages API, thinking, tools, images, streaming, and Claude Code auto-mode safeguards. |
 | `/v1/messages/count_tokens` | Tiktoken-based estimate.                       |
 | `/v1/embeddings`            | Azure passthrough only.                        |
 | `/v1/images/generations`    | Azure passthrough only.                        |
@@ -33,6 +33,9 @@ They take precedence over Copilot built-in tools with the same name (for example
 `bash` or `apply_patch`) and are never deferred behind the runtime's tool search,
 so every declared tool stays visible to the model. The proxy disables Copilot
 shell, filesystem, web, MCP, and other built-in runtime tools for each request.
+Ordinary requests skip runtime permission prompts. Claude Code safeguard requests
+instead enable Copilot assisted permission review for the declared tools, while
+the proxy still never executes those tools itself.
 
 When the model calls a declared tool, the SDK pauses at an external-tool
 boundary. The proxy returns that request in the client's native format:
@@ -46,6 +49,29 @@ The proxy never executes client tools. Clients execute the tool, append the
 result, and send the full conversation again. Anthropic server tools such as
 `web_search_*` run on Anthropic's platform and are not offered to the model.
 
+## Claude Code Auto Mode
+
+Claude Code v2.1.345 or later can request server-side auto-mode review through
+Anthropic Messages. The client pairs the
+`dangerous-tool-use-2026-09-03` beta with a `safeguards` body field containing a
+`dangerous_tool_use` classifier context. For this Copilot-backed translated
+path, the proxy consumes that context, enables Copilot assisted permission mode,
+and supplies the context to its judge. Every returned client tool call is mapped
+to an Anthropic verdict keyed by its unchanged tool-use ID.
+
+Non-streaming responses include top-level `safeguard_results`. Streaming
+responses put the same field on the final `message_delta` event. Verdicts use
+`outcome: "not_flagged"` or `outcome: "flagged"`; flagged results can include the
+judge's optional explanation. Calls with no trusted assisted-permission verdict
+are flagged instead of being silently allowed. Responses without tool calls carry
+an available result with an empty `tool_uses` object.
+
+This bridge lets Claude Code treat the gateway session as server-reviewed and
+avoids its separate fallback classifier request. It is still a best-effort
+safety classifier, not an operating-system sandbox or a hard authorization
+boundary. Azure Foundry requests that use the existing Anthropic passthrough keep
+their native request and response fields unchanged.
+
 ## Conversation replay and system prompt
 
 The client's system prompt replaces Copilot's built-in agent prompt, so the
@@ -56,8 +82,10 @@ with their attachments, assistant messages with tool requests, and tool results
 including error status. A request that ends with tool results continues the turn
 over that history. Images returned inside tool results follow the tool result as
 a user message. Incoming thinking blocks cannot be replayed and are dropped.
-Each API request makes exactly one model call. See
-[Configuration](configuration.md) to disable native replay.
+Each ordinary API request makes exactly one primary model call. Claude Code
+auto-mode safeguard review can add the Copilot runtime's internal assisted-permission
+classifier decision to that request. See [Configuration](configuration.md) to
+disable native replay.
 
 Attachments also get an inline `[attachment #n: name]` marker in the message
 text so the model can refer to them.

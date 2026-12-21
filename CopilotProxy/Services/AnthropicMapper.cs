@@ -62,7 +62,8 @@ public static class AnthropicMapper
             ResponseFormat = MapOutputFormat(req.OutputConfig),
             SamplingHints = sampling,
             ReasoningEffort = MapReasoningEffort(req.Thinking, req.OutputConfig),
-            AllowParallelToolCalls = req.ToolChoice?.DisableParallelToolUse == true ? false : null
+            AllowParallelToolCalls = req.ToolChoice?.DisableParallelToolUse == true ? false : null,
+            AnthropicSafeguards = req.Safeguards?.Clone()
         }, cacheControlSeen);
     }
 
@@ -469,8 +470,36 @@ public static class AnthropicMapper
             Content = content,
             StopReason = stopReason,
             StopSequence = stopReason == "stop_sequence" ? result.StopSequence : null,
-            Usage = MapUsage(result.Usage)
+            Usage = MapUsage(result.Usage),
+            SafeguardResults = MapSafeguardResults(result.SafeguardResults)
         };
+    }
+
+    public static List<AnthropicSafeguardResult>? MapSafeguardResults(
+        IReadOnlyList<CopilotSafeguardResult>? results)
+    {
+        if (results == null)
+        {
+            return null;
+        }
+
+        return
+        [
+            new AnthropicSafeguardResult
+            {
+                Status = new AnthropicSafeguardStatus
+                {
+                    ToolUses = results.ToDictionary(
+                        result => result.ToolCallId,
+                        result => new AnthropicSafeguardToolUseResult
+                        {
+                            Outcome = result.Flagged ? "flagged" : "not_flagged",
+                            Explanation = result.Explanation
+                        },
+                        StringComparer.Ordinal)
+                }
+            }
+        ];
     }
 
     public static string MapStopReason(string stopReason, string? stopSequence, bool hasToolCalls)

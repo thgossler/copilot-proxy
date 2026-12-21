@@ -22,6 +22,7 @@ public sealed class AnthropicMessagesRequest
     [JsonPropertyName("metadata")] public JsonElement? Metadata { get; set; }
     [JsonPropertyName("thinking")] public AnthropicThinkingConfig? Thinking { get; set; }
     [JsonPropertyName("output_config")] public JsonElement? OutputConfig { get; set; }
+    [JsonPropertyName("safeguards")] public JsonElement? Safeguards { get; set; }
 }
 
 public sealed class AnthropicMessage
@@ -63,6 +64,30 @@ public sealed class AnthropicMessagesResponse
     [JsonPropertyName("stop_reason")] public string? StopReason { get; set; }
     [JsonPropertyName("stop_sequence")] public string? StopSequence { get; set; }
     [JsonPropertyName("usage")] public AnthropicUsage Usage { get; set; } = new();
+    [JsonPropertyName("safeguard_results")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<AnthropicSafeguardResult>? SafeguardResults { get; set; }
+}
+
+public sealed class AnthropicSafeguardResult
+{
+    [JsonPropertyName("type")] public string Type { get; set; } = "dangerous_tool_use";
+    [JsonPropertyName("status")] public AnthropicSafeguardStatus Status { get; set; } = new();
+}
+
+public sealed class AnthropicSafeguardStatus
+{
+    [JsonPropertyName("type")] public string Type { get; set; } = "available";
+    [JsonPropertyName("tool_uses")] public Dictionary<string, AnthropicSafeguardToolUseResult> ToolUses { get; set; } = new(StringComparer.Ordinal);
+}
+
+public sealed class AnthropicSafeguardToolUseResult
+{
+    [JsonPropertyName("type")] public string Type { get; set; } = "evaluated";
+    [JsonPropertyName("outcome")] public string Outcome { get; set; } = "not_flagged";
+    [JsonPropertyName("explanation")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Explanation { get; set; }
 }
 
 public sealed class AnthropicContentBlock

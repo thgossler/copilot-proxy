@@ -101,7 +101,7 @@ importing the history.
 - OpenAI-compatible Chat Completions, legacy Completions, Responses API, model
   listing, embeddings, and streaming
 - Anthropic-compatible Messages API, thinking blocks, tool use, token counting,
-  and streaming
+  streaming, and Claude Code server-side auto-mode safeguards
 - Vision inputs, system prompts, reasoning effort, usage information, response
   schemas, native output limits, and stop sequences
 - Native multi-turn replay: client conversations, tool requests, and tool
@@ -556,7 +556,13 @@ $env:ANTHROPIC_API_KEY = "local"
 ```
 
 Claude Code and other Anthropic clients can use `/v1/messages` through the same
-local server.
+local server. For a ready-to-use isolated setup, run
+`scripts/clients/claude-code-cli.sh <model>`. Claude Code v2.1.345 or later can
+use server-side auto mode through Copilot Proxy: safeguard-bearing requests are
+reviewed by Copilot's assisted-permission classifier, and matching
+`safeguard_results` are returned before client tool execution. Missing or
+unusable verdicts fail closed. This removes the separate billed fallback
+classifier request used by otherwise ineligible gateway sessions.
 
 ## Examples
 

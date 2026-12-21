@@ -3,6 +3,7 @@
 
 using System.Collections.Concurrent;
 using System.Text;
+using System.Text.Json;
 using CopilotProxy.Services.BackgroundService;
 using Microsoft.Copilot;
 using Microsoft.Copilot.Rpc;
@@ -210,7 +211,15 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
             request.ResponseFormat,
             promptSampling);
 
-        var clientTools = CopilotRuntimeConfiguration.BuildClientToolDeclarations(request.Tools);
+        var safeguardsRequested = request.AnthropicSafeguards is { ValueKind: JsonValueKind.Array } safeguards &&
+            safeguards.EnumerateArray().Any(item =>
+                item.ValueKind == JsonValueKind.Object &&
+                item.TryGetProperty("type", out var type) &&
+                string.Equals(type.GetString(), "dangerous_tool_use", StringComparison.Ordinal));
+        var clientTools = CopilotRuntimeConfiguration.BuildClientToolDeclarations(
+            request.Tools,
+            skipPermission: !safeguardsRequested);
+        var safeguardVerdicts = new ConcurrentDictionary<string, CopilotSafeguardResult>(StringComparer.Ordinal);
         var providerConfig = CopilotRuntimeConfiguration.BuildProviderConfig(_options.Custom);
 #pragma warning disable MCPSDK001 // Named provider routing API.
         var sessionConfig = new CreateSessionOptions
@@ -238,6 +247,7 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
             },
             Permissions = new SessionPermissionOptions
             {
+                Mode = safeguardsRequested ? PermissionMode.Assisted : null,
                 OnRequest = PermissionHandler.ApproveAll
             },
             Events = new SessionEventOptions
@@ -273,6 +283,33 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
 
         var session = await _client.CreateSessionAsync(sessionConfig, cancellationToken);
         await using var sessionCleanup = new EphemeralSessionCleanup(_client, session, _logger);
+
+        if (safeguardsRequested)
+        {
+#pragma warning disable MCPSDK001 // Assisted approval is the SDK bridge for Anthropic auto-mode verdicts.
+            await session.Rpc.Permissions.ConfigureAsync(
+                approveAllToolPermissionRequests: null,
+                approveAllReadPermissionRequests: null,
+                rules: null,
+                paths: null,
+                urls: null,
+                additionalContentExclusionPolicies: null,
+                assistedApprovalInstructions: "Review each custom tool call as an auto-mode dangerous-tool-use safeguard. Approve only actions consistent with the user's request and supplied trusted boundaries. Require approval for destructive, credential-exposing, exfiltration, production, or unauthorized external side effects.",
+                assistedApprovalContext: new PermissionsConfigureAssistedApprovalContext
+                {
+                    Source = "claude-code-auto-mode",
+                    Value = JsonSerializer.SerializeToElement(new
+                    {
+                        format = "anthropic-dangerous-tool-use",
+                        safeguardsJson = request.AnthropicSafeguards!.Value.GetRawText()
+                    })
+                },
+                authenticatedAuthority: null,
+                hostPolicyPermissionHandler: null,
+                hostPolicyPreCheck: null,
+                cancellationToken);
+#pragma warning restore MCPSDK001
+        }
 
         var requestHeaders = request.RequestHeaders.Count == 0 ? null : request.RequestHeaders;
         var plan = await ImportConversationAsync(session, request.Messages, cancellationToken);
@@ -399,6 +436,9 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
                             ReportToolCall(toolCall);
                         }
                     }
+                    break;
+                case PermissionRequestedEvent permissionRequested when safeguardsRequested:
+                    RecordSafeguardVerdict(permissionRequested.Data, safeguardVerdicts);
                     break;
                 case ExternalToolRequestedEvent:
                     completion.TrySetResult();
@@ -564,10 +604,46 @@ public sealed class CopilotSdkBackend : ICopilotBackend, IAsyncDisposable
             ReasoningId = reasoningId,
             ToolCalls = normalizedToolCalls,
             Usage = usage,
+            SafeguardResults = safeguardsRequested
+                ? normalizedToolCalls.Select(call =>
+                    safeguardVerdicts.TryGetValue(call.ToolCallId, out var verdict)
+                        ? verdict
+                        : new CopilotSafeguardResult(
+                            call.ToolCallId,
+                            true,
+                            "Copilot assisted approval did not return a trusted verdict.")).ToArray()
+                : null,
             StopReason = MapStopReason(finishReason, normalizedToolCalls.Count > 0),
             StopSequence = stopSequence
         };
     }
+
+#pragma warning disable MCPSDK001 // Assisted approval is the SDK bridge for Anthropic auto-mode verdicts.
+    private static void RecordSafeguardVerdict(
+        PermissionRequestedData data,
+        ConcurrentDictionary<string, CopilotSafeguardResult> verdicts)
+    {
+        var toolCallId = data.PromptRequest switch
+        {
+            PermissionPromptRequestCustomTool customTool => customTool.ToolCallId,
+            _ => null
+        };
+        if (string.IsNullOrWhiteSpace(toolCallId))
+        {
+            return;
+        }
+
+        var completed = data.AssistedApprovalAssessment as AssistedApprovalAssessmentCompleted;
+        var flagged = completed == null ||
+            completed.Recommendation != AssistedApprovalCompletedRecommendation.Approve;
+        verdicts[toolCallId] = new CopilotSafeguardResult(
+            toolCallId,
+            flagged,
+            flagged
+                ? completed?.Rationale ?? "Copilot assisted approval required human review or returned no usable verdict."
+                : null);
+    }
+#pragma warning restore MCPSDK001
 
     /// <summary>
     /// Imports prior turns as native session history. Returns null when the request must fall back to a flattened transcript.
